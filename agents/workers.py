@@ -1,0 +1,97 @@
+"""Manage isolated, serialized model processes. Only JSON and file paths cross the boundary."""
+
+import atexit
+import json
+import os
+import select
+import subprocess
+from pathlib import Path
+from threading import Lock
+
+_SCRIPT = Path(__file__).with_name("model_worker.py").resolve()
+ENVS = Path(os.environ.get("CRAFTO_ENVS", _SCRIPT.parents[1] / ".venvs")).resolve()
+_lock = Lock()
+_pool = {}
+_ENV = {"pose": "POSE", "yolo": "YOLO", "cat": "CATVTON", "oot": "OOT", "edit": "HAND"}
+
+
+def interpreter(kind):
+    name = _ENV[kind]
+    configured = os.environ.get(f"{name}_ENV_PYTHON")
+    if configured:
+        return configured
+    local = ENVS / kind / "bin/python"
+    colab = Path(f"/content/{name.lower()}_env/bin/python")
+    return str(colab if not local.is_file() and colab.is_file() else local)
+
+
+def _stop(kind):
+    if kind in _pool:
+        _, proc = _pool.pop(kind)
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
+@atexit.register
+def close_workers():
+    with _lock:
+        for kind in list(_pool):
+            _stop(kind)
+
+
+def call(kind, job, **settings):
+    python = interpreter(kind)
+    timeout = float(os.getenv("CRAFTO_WORKER_TIMEOUT", "900"))
+    with _lock:
+        key = (python, settings)
+        old, proc = _pool.get(kind, (None, None))
+        if key != old or proc.poll() is not None:
+            _stop(kind)
+            env = os.environ.copy()
+            for name in (
+                "PYTHONHOME",
+                "PYTHONPATH",
+                "VIRTUAL_ENV",
+                "GEMINI_API_KEY",
+                "GOOGLE_API_KEY",
+                "GEMINI_KEY_FILE",
+            ):
+                env.pop(name, None)
+            env.update(MPLBACKEND="Agg", YOLO_AUTOINSTALL="false")
+            env.setdefault("XDG_CACHE_HOME", str(ENVS / "cache"))
+            env.setdefault("OMP_NUM_THREADS", "2")
+            env["PATH"] = str(Path(python).parent) + os.pathsep + env["PATH"]
+            cmd = [python, "-I", "-u", str(_SCRIPT), kind, json.dumps(settings)]
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
+                )
+            except OSError as exc:
+                raise RuntimeError(f"Kiểm tra {_ENV[kind]}_ENV_PYTHON={python}") from exc
+            _pool[kind] = (key, proc)
+        try:
+            proc.stdin.write(json.dumps(job) + "\n")
+            proc.stdin.flush()
+            if not select.select([proc.stdout], [], [], timeout)[0]:
+                raise TimeoutError(f"{kind} quá thời gian {timeout}s")
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError(
+                    f"{kind} dừng bất thường. Kiểm tra {_ENV[kind]}_ENV_PYTHON và log."
+                )
+            reply = json.loads(line)
+            if "error" in reply:
+                raise RuntimeError(f"{kind} ({_ENV[kind]}_ENV_PYTHON): {reply['error']}")
+            return reply["result"]
+        except BaseException:
+            _stop(kind)
+            raise
+        finally:
+            if kind in ("cat", "oot", "edit") and os.getenv("CRAFTO_LOW_VRAM") == "1":
+                _stop(kind)

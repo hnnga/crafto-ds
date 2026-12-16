@@ -1,0 +1,261 @@
+"""Self-contained entry point for each model environment (python -I)."""
+
+import json
+import os
+import sys
+import traceback
+from pathlib import Path
+
+
+def pose_worker():
+    import cv2
+    import mediapipe as mp
+
+    pose = mp.solutions.pose.Pose(static_image_mode=True)
+    hands = mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=2)
+
+    def infer(image_path):
+        bgr = cv2.imread(image_path)
+        if bgr is None:
+            raise ValueError(f"Không đọc được ảnh: {image_path}")
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        h, w = rgb.shape[:2]
+        body = pose.process(rgb).pose_landmarks
+        result = hands.process(rgb)
+        found = []
+        for landmarks, side in zip(
+            result.multi_hand_landmarks or [], result.multi_handedness or []
+        ):
+            points = [[p.x * w, p.y * h, p.z * w] for p in landmarks.landmark]
+            found.append(
+                {
+                    "confidence": side.classification[0].score,
+                    "wrist": [points[0][0] / w, points[0][1] / h],
+                    "points": points,
+                }
+            )
+        return {
+            "pose": [[p.x, p.y, p.visibility] for p in body.landmark] if body else None,
+            "hands": found,
+        }
+
+    return infer
+
+
+def yolo_worker(model_path, labels, device):
+    import cv2
+    from ultralytics import YOLOE
+
+    # MobileCLIP resolves its .ts file relative to cwd.
+    os.chdir(Path(model_path).parent)
+    model = YOLOE(model_path)
+    model.set_classes(labels, model.get_text_pe(labels))
+
+    def infer(image_path, conf, mask_dir):
+        result = model.predict(
+            image_path, conf=conf, verbose=False, device=device, retina_masks=True
+        )[0]
+        detections = []
+        if result.boxes is None:
+            return detections
+        for i, box in enumerate(result.boxes):
+            mask_path = None
+            if mask_dir and result.masks is not None:
+                mask = (result.masks.data[i].cpu().numpy() > 0.5).astype("uint8") * 255
+                if mask.any():
+                    mask_path = str(Path(mask_dir) / f"mask_{i}.png")
+                    if not cv2.imwrite(mask_path, mask):
+                        raise OSError(mask_path)
+            detections.append(
+                {
+                    "label": labels[int(box.cls.item())],
+                    "confidence": float(box.conf.item()),
+                    "bbox": box.xyxy[0].int().tolist(),
+                    "mask": mask_path,
+                }
+            )
+        return detections
+
+    return infer
+
+
+def cat_worker(root, device, base_model_path, resume_path, mixed_precision, allow_tf32):
+    import torch
+    from PIL import Image
+
+    sys.path.insert(0, root)
+    from diffusers.image_processor import VaeImageProcessor
+    from huggingface_hub import snapshot_download
+    from model.cloth_masker import AutoMasker
+    from model.pipeline import CatVTONPipeline
+    from utils import init_weight_dtype, resize_and_crop, resize_and_padding
+
+    repo_path = snapshot_download(repo_id=resume_path)
+    pipeline = CatVTONPipeline(
+        base_ckpt=base_model_path,
+        attn_ckpt=repo_path,
+        attn_ckpt_version="mix",
+        weight_dtype=init_weight_dtype(mixed_precision),
+        use_tf32=allow_tf32,
+        device=device,
+    )
+    mask_processor = VaeImageProcessor(
+        vae_scale_factor=8,
+        do_normalize=False,
+        do_binarize=True,
+        do_convert_grayscale=True,
+    )
+    automasker = AutoMasker(
+        densepose_ckpt=os.path.join(repo_path, "DensePose"),
+        schp_ckpt=os.path.join(repo_path, "SCHP"),
+        device=device,
+    )
+
+    def infer(
+        person_path,
+        cloth_path,
+        cloth_type,
+        output_path,
+        width,
+        height,
+        num_inference_steps,
+        guidance_scale,
+        seed,
+    ):
+        person_image = Image.open(person_path).convert("RGB")
+        cloth_image = Image.open(cloth_path).convert("RGB")
+        person_image = resize_and_crop(person_image, (width, height))
+        cloth_image = resize_and_padding(cloth_image, (width, height))
+
+        mask = automasker(person_image, cloth_type)["mask"]
+        mask = mask_processor.blur(mask, blur_factor=9)
+
+        generator = None
+        if seed != -1:
+            generator = torch.Generator(device=device).manual_seed(seed)
+
+        result_image = pipeline(
+            image=person_image,
+            condition_image=cloth_image,
+            mask=mask,
+            num_inference_steps=num_inference_steps,
+            guidance_scale=guidance_scale,
+            generator=generator,
+        )[0]
+
+        result_image.save(output_path)
+        return {
+            "output_image": output_path,
+            "width": width,
+            "height": height,
+        }
+
+    return infer
+
+
+def oot_worker(root, mode, device_id):
+    os.chdir(root)
+    import torch
+    from PIL import Image
+
+    sys.path[:0] = [str(Path(root).parent), root]
+    from ootd.inference_ootd_dc import OOTDiffusionDC
+    from ootd.inference_ootd_hd import OOTDiffusionHD
+    from preprocess.humanparsing.run_parsing import Parsing
+    from preprocess.openpose.run_openpose import OpenPose
+    from utils_ootd import get_mask_location
+
+    category_dict = ["upperbody", "lowerbody", "dress"]
+    category_dict_utils = ["upper_body", "lower_body", "dresses"]
+    cat_map = {"upper": 0, "lower": 1, "overall": 2, "dress": 2}
+
+    openpose_model = OpenPose(device_id)
+    parsing_model = Parsing(device_id)
+    oot_model = (OOTDiffusionHD if mode == "hd" else OOTDiffusionDC)(device_id)
+    model_type = mode
+
+    def _infer(person, cloth, cloth_type, output, steps, guidance_scale, seed):
+        category = 0 if model_type == "hd" else cat_map.get(cloth_type, 0)
+        with torch.no_grad():
+            garm_img = Image.open(cloth).convert("RGB").resize((768, 1024))
+            vton_img = Image.open(person).convert("RGB").resize((768, 1024))
+            keypoints = openpose_model(vton_img.resize((384, 512)))
+            model_parse, _ = parsing_model(vton_img.resize((384, 512)))
+            mask, mask_gray = get_mask_location(
+                model_type,
+                category_dict_utils[category],
+                model_parse,
+                keypoints,
+            )
+            mask = mask.resize((768, 1024), Image.NEAREST)
+            mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)
+            masked_vton_img = Image.composite(mask_gray, vton_img, mask)
+            images = oot_model(
+                model_type=model_type,
+                category=category_dict[category],
+                image_garm=garm_img,
+                image_vton=masked_vton_img,
+                mask=mask,
+                image_ori=vton_img,
+                num_samples=1,
+                num_steps=steps,
+                image_scale=guidance_scale,
+                seed=seed,
+            )
+        if not images:
+            raise RuntimeError("OOTDiffusion returned empty images")
+        first = images[0] if isinstance(images, list) else images
+        first.save(output)
+        return {"output_image": output, "mode": mode}
+
+    return _infer
+
+
+def edit_worker(model, device):
+    import torch
+    from diffusers import QwenImageEditPipeline
+    from PIL import Image
+
+    pipeline = QwenImageEditPipeline.from_pretrained(model, torch_dtype=torch.bfloat16)
+    pipeline.set_progress_bar_config(disable=False)
+    pipeline.to(device)
+
+    def _infer(input_path, output_path, prompt, steps, seed):
+        image = Image.open(input_path).convert("RGB")
+        generator = torch.manual_seed(seed)
+        with torch.inference_mode():
+            output = pipeline(
+                image=image,
+                prompt=prompt,
+                generator=generator,
+                true_cfg_scale=3.0,
+                negative_prompt="",
+                num_inference_steps=steps,
+            )
+        output.images[0].save(output_path)
+        return {"output_image": output_path}
+
+    return _infer
+
+
+if __name__ == "__main__":
+    # Redirect before imports/model initialization, including native writes to fd 1.
+    protocol = os.fdopen(os.dup(1), "w", buffering=1)
+    os.dup2(2, 1)
+    factories = {
+        "pose": pose_worker,
+        "yolo": yolo_worker,
+        "cat": cat_worker,
+        "oot": oot_worker,
+        "edit": edit_worker,
+    }
+    infer = None
+    for line in sys.stdin:
+        try:
+            if infer is None:
+                infer = factories[sys.argv[1]](**json.loads(sys.argv[2]))
+            result = infer(**json.loads(line))
+            protocol.write(json.dumps({"result": result}, allow_nan=False) + "\n")
+        except Exception as exc:  # noqa: BLE001 - return model errors to the parent
+            traceback.print_exc()
+            protocol.write(json.dumps({"error": f"{type(exc).__name__}: {exc}"}) + "\n")

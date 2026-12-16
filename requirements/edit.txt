@@ -1,0 +1,9 @@
+torch==2.8.0
+torchvision==0.23.0
+diffusers==0.35.2
+transformers==4.56.2
+accelerate==1.10.1
+bitsandbytes==0.47.0
+pillow>=10,<12
+sentencepiece
+protobuf

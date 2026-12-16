@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv*/
+.env
+key.json
+outputs/
+*.pt
+mobileclip_blt.ts
+.gradio/
+.ruff_cache/

@@ -1,87 +1,97 @@
+import os
 import shutil
 import time
-from typing import Any, Dict
+from pathlib import Path
 
 from .base import BaseAgent
+from .workers import call
+
+
+def select_candidate(cat, oot, score):
+    scores = {"catvton": score(cat), "ootdiffusion": score(oot)}
+    best = max(scores, key=lambda k: -2 if scores[k] is None else scores[k])
+    delta = None if None in scores.values() else abs(scores["catvton"] - scores["ootdiffusion"])
+    return {
+        "similarity_catvton": scores["catvton"],
+        "similarity_ootdiffusion": scores["ootdiffusion"],
+        "selected_image": cat if best == "catvton" else oot,
+        "selected_model": best,
+        "s_pose": scores[best],
+        "delta": delta,
+    }
 
 
 class TryonAgent(BaseAgent):
-    """Generates try-on candidates with CatVTON and OOTDiffusion, then selects the best by pose cosine similarity."""
-
-    def __init__(self, device: str = "cuda"):
-        self.device = device
+    """Generate once, or score an existing matched pair of candidates."""
 
     def run(
         self,
-        person_path: str,
-        cloth_path: str,
-        cloth_type: str,
-        paths: Any,
-        catvton_steps: int = 50,
-        catvton_cfg: float = 2.5,
-        oot_steps: int = 40,
-        oot_cfg: float = 2.0,
-        seed: int = 42,
-        pose_threshold: float = 0.5,
-        oot_mode: str = "auto",
-    ) -> Dict[str, Any]:
-        from app import run_catvton, run_oot_subprocess, select_better_tryon
-
-        t_total = time.time()
-
-        print(f"\n[TryonAgent] CatVTON starting ({catvton_steps} steps)...", flush=True)
-        t0 = time.time()
-        cat_meta = run_catvton(
-            person_path=person_path,
-            cloth_path=cloth_path,
-            cloth_type=cloth_type,
-            output_path=paths.catvton,
-            num_inference_steps=catvton_steps,
-            guidance_scale=catvton_cfg,
-            seed=seed,
-            device=self.device,
-        )
-        print(f"[TryonAgent] CatVTON done ({time.time() - t0:.1f}s)", flush=True)
-
-        print(f"[TryonAgent] OOTDiffusion starting ({oot_steps} steps, mode={oot_mode})...", flush=True)
-        t0 = time.time()
-        oot_meta = run_oot_subprocess(
-            person_path=person_path,
-            cloth_path=cloth_path,
-            cloth_type=cloth_type,
-            output_path=paths.oot,
-            steps=oot_steps,
-            guidance_scale=oot_cfg,
-            seed=seed,
-            mode=oot_mode,
-            device_id=0,
-        )
-        print(f"[TryonAgent] OOTDiffusion done ({time.time() - t0:.1f}s)", flush=True)
-
-        print("[TryonAgent] Comparing pose similarity...", flush=True)
-        t0 = time.time()
-        selection = select_better_tryon(
-            person_image=person_path,
-            catvton_image=paths.catvton,
-            oot_image=paths.oot,
-            threshold=pose_threshold,
-        )
-        shutil.copy2(selection["selected_image"], paths.selected)
-
-        sim_cat = selection.get("similarity_catvton")
-        sim_oot = selection.get("similarity_ootdiffusion")
-        sim_cat_str = f"{sim_cat:.3f}" if sim_cat is not None else "n/a"
-        sim_oot_str = f"{sim_oot:.3f}" if sim_oot is not None else "n/a"
-        print(
-            f"[TryonAgent] Selected: {selection['selected_model']} "
-            f"(catvton={sim_cat_str}, oot={sim_oot_str}) ({time.time() - t0:.1f}s)",
-            flush=True,
-        )
-        print(f"[TryonAgent] Total ({time.time() - t_total:.1f}s)", flush=True)
-
+        paths,
+        vision,
+        cloth_type,
+        catvton_steps,
+        catvton_cfg,
+        oot_steps,
+        oot_cfg,
+        seed,
+        oot_mode,
+        device,
+        reuse=False,
+    ):
+        start = time.perf_counter()
+        meta = {}
+        if not reuse:
+            cat = Path(os.getenv("CATVTON_REPO_ROOT", ".")).resolve()
+            oot = Path(os.getenv("OOT_REPO_ROOT", ".")).resolve()
+            if not (cat / "model/pipeline.py").is_file() or not (oot / "utils_ootd.py").is_file():
+                raise ValueError(
+                    "Kiểm tra CATVTON_REPO_ROOT và OOT_REPO_ROOT (thư mục run), "
+                    "hoặc tải lên cả hai ảnh ứng viên."
+                )
+            meta["catvton_meta"] = call(
+                "cat",
+                {
+                    "person_path": paths.person,
+                    "cloth_path": paths.cloth,
+                    "cloth_type": cloth_type,
+                    "output_path": paths.catvton,
+                    "width": 768,
+                    "height": 1024,
+                    "num_inference_steps": int(catvton_steps),
+                    "guidance_scale": catvton_cfg,
+                    "seed": int(seed),
+                },
+                root=str(cat),
+                device=device,
+                base_model_path="booksforcharlie/stable-diffusion-inpainting",
+                resume_path="zhengchong/CatVTON",
+                mixed_precision="bf16",
+                allow_tf32=True,
+            )
+            mode = ("hd" if cloth_type == "upper" else "dc") if oot_mode == "auto" else oot_mode
+            meta["oot_meta"] = call(
+                "oot",
+                {
+                    "person": paths.person,
+                    "cloth": paths.cloth,
+                    "cloth_type": cloth_type,
+                    "output": paths.oot,
+                    "steps": int(oot_steps),
+                    "guidance_scale": oot_cfg,
+                    "seed": int(seed),
+                },
+                root=str(oot),
+                mode=mode,
+                device_id=int(os.getenv("OOT_DEVICE_ID", "0")),
+            )
+        generated = time.perf_counter()
+        selection = select_candidate(paths.catvton, paths.oot, vision.pose_score)
+        shutil.copyfile(selection["selected_image"], paths.selected)
         return {
-            "catvton_meta": cat_meta,
-            "oot_meta": oot_meta,
+            **meta,
             "selection": selection,
             "selected_image": paths.selected,
+            "reused": reuse,
+            "generation_seconds": generated - start,
+            "seconds": time.perf_counter() - start,
         }

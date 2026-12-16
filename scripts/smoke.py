@@ -1,0 +1,59 @@
+"""Local-only integration check. Bundled photos are test fixtures, not generated VTONs."""
+
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agents.workers import close_workers
+from app import run_workflow
+
+
+def main():
+    with TemporaryDirectory() as tmp:
+        fast = run_workflow(
+            "person/1.png",
+            "clothes/1.png",
+            candidates=("person/1.png", "person/2.png"),
+            mode="s1",
+            output_dir=tmp,
+        )
+        sel = fast["tryon"]["selection"]
+        assert sel["selected_model"] == "catvton" and sel["s_pose"] > 0.999
+        row = fast["refinement"]["iterations"][0]
+        assert row["signals"]["hand"]["count"] == 2
+        assert row["signals"]["accessories"]["classes"]["watch"]["original_count"] == 1
+        assert not sum(fast["refinement"]["api_calls"].values())
+        print("Pose + hands + watch OK", sel)
+        # Cover just the segmented watch in a temporary fixture, keeping its context.
+        session = Path(fast["artifacts"]["session_dir"])
+        with Image.open(session / "masks/person_input/mask_0.png") as mask:
+            img = Image.open(session / "person_input.png").convert("RGB")
+            img.paste((185, 145, 120), mask=mask)
+            dest = Path(tmp) / "missing.png"
+            img.save(dest)
+        repaired = run_workflow(
+            "person/1.png",
+            "clothes/1.png",
+            candidates=(dest, "person/2.png"),
+            mode="s1",
+            output_dir=tmp,
+        )
+        result = repaired["refinement"]
+        assert not sum(result["api_calls"].values())
+        print("Mask test", result["iterations"][0]["pasted"], result["status"])
+        assert result["iterations"][0]["pasted"] == ["watch"]
+        assert (
+            result["iterations"][0]["signals"]["accessories"]["classes"]["watch"]["mask_iou"] == 1
+        )
+        with Image.open(repaired["final_output"]) as image:
+            assert image.tobytes() == Image.open(session / "person_input.png").tobytes()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    finally:
+        close_workers()
