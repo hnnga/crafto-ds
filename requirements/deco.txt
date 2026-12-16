@@ -1,0 +1,12 @@
+# Inference only. No Detectron2 / SCHP when using an existing or OOT mask.
+decovton @ git+https://github.com/Levinna/DeCo-VTON.git@d57a40e616562e90733a1b7d45d3df8b5f92e24c
+torch==2.8.0
+torchvision==0.23.0
+diffusers==0.35.1
+transformers==4.46.3
+accelerate==1.10.1
+safetensors==0.6.2
+huggingface-hub==0.34.4
+numpy==1.26.4
+pillow==11.3.0
+tqdm==4.67.1

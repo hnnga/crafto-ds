@@ -21,7 +21,7 @@ def main():
             output_dir=tmp,
         )
         sel = fast["tryon"]["selection"]
-        assert sel["selected_model"] == "catvton" and sel["s_pose"] > 0.999
+        assert sel["selected_model"] == "decovton" and sel["s_pose"] > 0.999
         row = fast["refinement"]["iterations"][0]
         assert row["signals"]["hand"]["count"] == 2
         assert row["signals"]["accessories"]["classes"]["watch"]["original_count"] == 1

@@ -1,6 +1,10 @@
+import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from evaluate import replay
+from evaluate import collect, load_pairs, replay
 
 
 class Replay(unittest.TestCase):
@@ -44,6 +48,48 @@ class Replay(unittest.TestCase):
         self.assertEqual(adaptive["quality_ci95"], [1, 1])
         self.assertTrue(adaptive["pareto"])
         self.assertFalse(slow["pareto"])
+
+    def test_collect_current_and_legacy_manifests(self):
+        sample = {"id": "s", "person": "p", "cloth": "c", "oot": "b"}
+        result = {"artifacts": {"session_dir": "out"}, "refinement": {"status": "accepted"}}
+        with patch("app.run_workflow", return_value=result) as run:
+            for model in ("decovton", "catvton"):
+                list(collect([sample | {model: "a"}], "out"))
+                self.assertEqual(run.call_args.kwargs["primary_model"], model)
+                self.assertEqual(run.call_args.kwargs["candidates"], ("a", "b"))
+            for extra in ({}, {"catvton": "a", "decovton": "a"}):
+                with self.assertRaises(ValueError):
+                    list(collect([sample | extra], "out"))
+            self.assertEqual(run.call_count, 2)
+
+    def test_replay_rejects_mixed_generators(self):
+        with TemporaryDirectory() as tmp:
+            rows = []
+            for idx, inputs in enumerate(
+                [{}, {"primary_model": "catvton"}, {"primary_model": "decovton"}]
+            ):
+                path = Path(tmp) / f"{idx}.json"
+                path.write_text(
+                    json.dumps(
+                        {
+                            "inputs": inputs,
+                            "models": {},
+                            "tryon": {"reused": True},
+                            "refinement": {
+                                "mode": "always",
+                                "budget": 1,
+                                "s2_rounds": 1,
+                                "intent": "",
+                                "status": "accepted",
+                                "thresholds": {},
+                            },
+                        }
+                    )
+                )
+                rows.append({"id": idx, "report": str(path)})
+            self.assertEqual(len(load_pairs(rows[:2])), 2)
+            with self.assertRaises(ValueError):
+                load_pairs(rows)
 
     def test_no_invalid_replay(self):
         with self.assertRaises(ValueError):

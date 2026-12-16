@@ -6,9 +6,15 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agents.workers import interpreter
+from agents.workers import ENVS, interpreter
 
 CHECKS = {
+    "deco": """
+import torch
+from decovton import DeCoVTONPipeline, resolve_size, resolve_subfolder
+from diffusers.image_processor import VaeImageProcessor
+assert resolve_size(1024) == (1024, 768)
+""",
     "cat": """
 import torch
 from diffusers.image_processor import VaeImageProcessor
@@ -39,7 +45,7 @@ from diffusers import QwenImageEditPipeline
 
 def main():
     failed = False
-    for name in sys.argv[1:] or CHECKS:
+    for name in sys.argv[1:] or ("deco", "oot", "edit"):
         python = interpreter(name)
         print(f"{name}: {python}", flush=True)
         if not Path(python).is_file():
@@ -57,6 +63,7 @@ print(torch.cuda.get_device_name(), "bf16:", torch.cuda.is_bf16_supported())
 """
         )
         env = os.environ.copy()
+        env.setdefault("XDG_CACHE_HOME", str(ENVS / "cache"))
         for key in ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GEMINI_KEY_FILE"):
             env.pop(key, None)
         result = subprocess.run([python, "-I", "-c", code], env=env, check=False)

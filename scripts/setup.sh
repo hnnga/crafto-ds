@@ -18,7 +18,16 @@ install_env() {
         uv pip install --python "$py" --index https://download.pytorch.org/whl/cpu \
             --index-strategy unsafe-best-match torch==2.8.0+cpu torchvision==0.23.0+cpu
     fi
-    uv pip install --python "$py" -r "requirements/$name.txt"
+    local -a options=()
+    if [[ "$name" == deco ]]; then
+        local backend="${DECO_TORCH_BACKEND:-cu128}"
+        case "$backend" in
+            cpu|cu126|cu128|cu129) ;;
+            *) echo 'DECO_TORCH_BACKEND must be cpu, cu126, cu128 or cu129' >&2; exit 2 ;;
+        esac
+        options=(--torch-backend "$backend" "torch==2.8.0+$backend" "torchvision==0.23.0+$backend")
+    fi
+    uv pip install --python "$py" "${options[@]}" -r "requirements/$name.txt"
     uv pip check --python "$py"
 }
 
@@ -40,7 +49,10 @@ case "${1:-cpu}" in
         asset mobileclip_blt.ts a67804d1b0f07b8b9a20c1761ec0847f34660f5fa338ec70e8f3fce68ed95e54
         ;;
     gpu)
-        for name in cat oot edit; do install_env "$name" 3.11; done
+        install_env deco 3.12
+        for name in oot edit; do install_env "$name" 3.11; done
         ;;
-    *) echo "Usage: $0 [cpu|gpu]" >&2; exit 2 ;;
+    deco) install_env deco 3.12 ;;
+    cat) install_env cat 3.11 ;;
+    *) echo "Usage: $0 [cpu|gpu|deco|cat]" >&2; exit 2 ;;
 esac

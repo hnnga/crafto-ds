@@ -34,8 +34,9 @@ def compare(method, report, api, output=None):
         image = edit_image(paths["selected"], output, _ONE_STEP, os.getenv("CRAFTO_DEVICE", "cuda"))
         data = {"image": image}
     elif method == "best_of_two":
-        answer = api.ask("vlm", _PICK, {}, inputs + [paths["catvton"], paths["oot"]])
-        choice = {"A": "catvton", "B": "oot"}[answer["choice"]]
+        primary = report.get("inputs", {}).get("primary_model", "catvton")
+        answer = api.ask("vlm", _PICK, {}, inputs + [paths[primary], paths["oot"]])
+        choice = {"A": primary, "B": "oot"}[answer["choice"]]
         data = {"image": paths[choice], "choice": choice}
     elif method == "gate":
         if (

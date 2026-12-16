@@ -12,7 +12,14 @@ _SCRIPT = Path(__file__).with_name("model_worker.py").resolve()
 ENVS = Path(os.environ.get("CRAFTO_ENVS", _SCRIPT.parents[1] / ".venvs")).resolve()
 _lock = Lock()
 _pool = {}
-_ENV = {"pose": "POSE", "yolo": "YOLO", "cat": "CATVTON", "oot": "OOT", "edit": "HAND"}
+_ENV = {
+    "pose": "POSE",
+    "yolo": "YOLO",
+    "deco": "DECOVTON",
+    "cat": "CATVTON",
+    "oot": "OOT",
+    "edit": "HAND",
+}
 
 
 def interpreter(kind):
@@ -49,6 +56,8 @@ def call(kind, job, **settings):
     python = interpreter(kind)
     timeout = float(os.getenv("CRAFTO_WORKER_TIMEOUT", "900"))
     with _lock:
+        if kind in ("deco", "cat"):
+            _stop("cat" if kind == "deco" else "deco")
         key = (python, settings)
         old, proc = _pool.get(kind, (None, None))
         if key != old or proc.poll() is not None:
@@ -65,7 +74,9 @@ def call(kind, job, **settings):
                 env.pop(name, None)
             env.update(MPLBACKEND="Agg", YOLO_AUTOINSTALL="false")
             env.setdefault("XDG_CACHE_HOME", str(ENVS / "cache"))
-            env.setdefault("OMP_NUM_THREADS", "2")
+            # Keep CPU diffusion reproducible across calls in the same process.
+            cpu_deco = kind == "deco" and settings.get("device") == "cpu"
+            env.setdefault("OMP_NUM_THREADS", "1" if cpu_deco else "2")
             env["PATH"] = str(Path(python).parent) + os.pathsep + env["PATH"]
             cmd = [python, "-I", "-u", str(_SCRIPT), kind, json.dumps(settings)]
             try:
@@ -93,5 +104,5 @@ def call(kind, job, **settings):
             _stop(kind)
             raise
         finally:
-            if kind in ("cat", "oot", "edit") and os.getenv("CRAFTO_LOW_VRAM") == "1":
+            if kind in ("deco", "cat", "oot", "edit") and os.getenv("CRAFTO_LOW_VRAM") == "1":
                 _stop(kind)

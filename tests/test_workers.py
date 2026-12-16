@@ -47,6 +47,24 @@ for line in sys.stdin:
         self.assertEqual(first["pid"], workers.call("pose", {})["pid"])
         self.assertNotEqual(first["pid"], workers.call("pose", {}, changed=True)["pid"])
 
+    def test_deco_worker_lifetime(self):
+        env = {
+            "DECOVTON_ENV_PYTHON": sys.executable,
+            "CATVTON_ENV_PYTHON": sys.executable,
+            "CRAFTO_LOW_VRAM": "0",
+        }
+        with patch.dict(os.environ, env):
+            first = workers.call("deco", {}, resolution=512)
+            self.assertEqual(first["leaks"], [])
+            self.assertEqual(first["pid"], workers.call("deco", {}, resolution=512)["pid"])
+            self.assertNotEqual(first["pid"], workers.call("deco", {}, resolution=1024)["pid"])
+            workers.call("cat", {})
+            self.assertNotIn("deco", workers._pool)
+            os.environ["CRAFTO_LOW_VRAM"] = "1"
+            workers.call("deco", {})
+            self.assertNotIn("cat", workers._pool)
+            self.assertNotIn("deco", workers._pool)
+
     def test_timeout_clears_process(self):
         with (
             patch.dict(os.environ, {"CRAFTO_WORKER_TIMEOUT": "0.1"}),

@@ -1,10 +1,10 @@
 # CRAFTO-DS · Thử đồ nhanh – chậm
 
-Gradio cho phép so sánh **Chỉ S1**, **Luôn S2** và **Thích nghi** trên cùng cặp ảnh CatVTON và OOTDiffusion. Sau mỗi lần chạy, xem điểm pose, kết quả sau S1, ảnh cuối, lý do chuyển tầng, thời gian và số lần gọi VLM/LLM. Mỗi phiên có thư mục riêng trong `outputs/tryon_*/`, gồm ảnh đầu vào, ứng viên, mask, các bước sửa và `report.json`.
+Gradio cho phép so sánh **Chỉ S1**, **Luôn S2** và **Thích nghi** trên cùng cặp ảnh **DeCo-VTON và OOTDiffusion**. Có thể đổi ứng viên thứ nhất sang CatVTON để đối chứng. Sau mỗi lần chạy, xem điểm pose, kết quả sau S1, ảnh cuối, lý do chuyển tầng, thời gian và số lần gọi VLM/LLM. Mỗi phiên có thư mục riêng trong `outputs/tryon_*/`, gồm ảnh đầu vào, ứng viên, mask, các bước sửa và `report.json`.
 
 ## Chạy cục bộ trên CPU
 
-Dùng Linux x86_64, Bash, curl, sha256sum và [uv](https://docs.astral.sh/uv/). Chạy tại thư mục gốc của repo. Có thể dùng `crafto.ipynb` trên Colab.
+Dùng Linux x86_64, Git, Bash, curl, sha256sum và [uv](https://docs.astral.sh/uv/). Chạy tại thư mục gốc của repo. Có thể dùng `crafto.ipynb` trên Colab.
 
 ```bash
 bash scripts/setup.sh cpu
@@ -15,8 +15,50 @@ bash scripts/run.sh
 
 - Script cài UI, MediaPipe và YOLOE vào ba môi trường riêng. Hai file trọng số YOLOE và MobileCLIP tải từ Ultralytics Assets v8.3.0 được kiểm tra SHA-256. Lần đầu sẽ chậm hơn do nạp mô hình.
 - Smoke test dùng hai ảnh trong `person/` làm dữ liệu kiểm thử thay cho ứng viên. Nó che đồng hồ bằng mask trong bản sao tạm rồi kiểm tra việc phục hồi từng pixel. Đây chỉ là phép thử chức năng.
-- Trên giao diện cổng 7860, chọn ảnh người và trang phục, mở **Dùng cặp ứng viên có sẵn** và tải hai ảnh đầu ra tương ứng của cùng người và trang phục. Chọn **Chỉ S1**. Không cần GPU hay khoá Gemini cho đường chạy này. Có thể dùng ảnh mẫu như smoke test để xem cơ chế chọn.
-- Nếu để trống cả hai ô ứng viên, ứng dụng gọi hai bộ sinh trên GPU. Trong một phiên, bộ nhớ Gradio dùng lại cặp đã sinh khi ảnh vào và tham số sinh không đổi, kể cả seed -1. Đổi chế độ, ý định hay ngưỡng rồi chạy lại. Xoá bộ nhớ ứng viên để sinh lại. Khi so sánh thời gian, tách các lượt dùng lại ảnh (`tryon.reused`) khỏi lượt sinh thật.
+- Trên giao diện cổng 7860, chọn ảnh người, trang phục và tên bộ sinh ứng viên thứ nhất, mở **Dùng cặp ứng viên có sẵn** và tải hai ảnh đầu ra tương ứng của cùng người và trang phục. Chọn **Chỉ S1**. Không cần GPU hay khoá Gemini cho đường chạy này. Có thể dùng ảnh mẫu như smoke test để xem cơ chế chọn.
+- Nếu để trống cả hai ô ứng viên, ứng dụng gọi hai bộ sinh trên GPU. Trong một phiên, bộ nhớ Gradio dùng lại cặp đã sinh khi ảnh vào và tham số sinh không đổi, kể cả seed -1. Đổi chế độ, ý định hay ngưỡng rồi chạy lại. Thay bộ sinh, checkpoint, độ phân giải hoặc nội dung mask sẽ làm mất hiệu lực của cặp đã lưu. Xoá bộ nhớ ứng viên để sinh lại. Khi so sánh thời gian, tách các lượt dùng lại ảnh (`tryon.reused`) khỏi lượt sinh thật.
+
+## DeCo-VTON
+
+Bản tích hợp cài [mã nguồn chính thức](https://github.com/Levinna/DeCo-VTON/tree/d57a40e616562e90733a1b7d45d3df8b5f92e24c) tại một commit cố định vào `.venvs/deco`. Không cần CatVTON, SCHP hay Detectron2 cho cặp mặc định. Tác giả cấp phép [CC BY-NC-SA 4.0 cho mã và CC BY-NC 4.0 cho trọng số](https://github.com/Levinna/DeCo-VTON#-license). Kiểm tra điều kiện phi thương mại trước khi sử dụng.
+
+Trong mục **Sinh ảnh**, mặc định `auto` chọn checkpoint theo loại trang phục. Với áo thuộc DressCode, chọn `dresscode` và OOT mode `dc` để dùng đúng bộ dữ liệu.
+
+| Loại | DeCo-VTON khi chọn auto | OOT khi chọn auto |
+|---|---|---|
+| `upper` | VITON-HD | hd |
+| `lower`, `overall` | DressCode | dc |
+
+- DeCo-VTON mặc định dùng ảnh 768×1024, DDIM, 50 bước, CFG 2.5 và ghép lại nền gốc theo mask làm mờ biên. Đổi chiều cao sang 512 để thử 384×512. OOT vẫn xuất 768×1024. Nên dùng 1024 để so sánh ở cùng kích thước.
+- Nếu để trống mask, OOT chạy trước và lưu mask nhị phân từ bước phân vùng người. DeCo-VTON nhận ảnh người gốc, trang phục và mask đó. Ảnh sinh bởi OOT không được dùng làm đầu vào cho DeCo-VTON. Hai bộ sinh có thể cùng bị ảnh hưởng nếu phân vùng sai.
+- Có thể cung cấp PNG xám khớp với ảnh người. Trắng là vùng cần thử đồ, đen là vùng giữ lại. Hỗ trợ cả 0/1 và 0/255. Mask tải lên chỉ áp dụng cho DeCo-VTON. Nên dùng agnostic mask chuẩn của bộ dữ liệu khi đối chiếu bài báo. Kiểm tra `deco_mask.png` và `tryon.decovton_meta` trong phiên sinh mới để biết nguồn mask, checkpoint và seed thực tế.
+- Worker tự lấy UNet từ [levinna/DeCo-VTON](https://huggingface.co/levinna/DeCo-VTON), VAE từ [stabilityai/sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse) và scheduler từ [stable-diffusion-v1-5/stable-diffusion-inpainting](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-inpainting). Lần chạy đầu cần mạng hoặc checkpoint cục bộ.
+
+### Chạy riêng khi đã có mask
+
+Sau bước `setup.sh cpu` trên máy GPU, chỉ cần cài thêm worker DeCo-VTON. Thay ba đường dẫn đầu vào bằng ảnh của bạn. Lệnh này không gọi OOT, Gemini hay Qwen.
+
+```bash
+bash scripts/setup.sh deco
+bash scripts/run.sh scripts/check_gpu.py deco
+bash scripts/run.sh scripts/try_deco.py P.png G.png mask.png --cloth-type upper --resolution 1024 --output outputs/deco.png
+```
+
+Để chạy offline, đặt các biến sau trước khi khởi động. Ví dụ này dùng VITON-HD 1024. Với checkpoint khác, thay tên thư mục con bằng `VITON-HD-512`, `DressCode-512` hoặc `DressCode-1024`.
+
+```bash
+export DECOVTON_MODEL_DIR=/models/DeCo-VTON      # chứa VITON-HD-1024/unet/
+export DECOVTON_VAE=/models/sd-vae-ft-mse       # chứa config.json và trọng số VAE
+export DECOVTON_SCHEDULER=/models/sd-inpainting  # chứa scheduler/scheduler_config.json
+export HF_HUB_OFFLINE=1                         # áp dụng cho mọi worker Hugging Face
+```
+
+Muốn kiểm tra trên CPU sau khi cài UI, dùng lệnh dưới đây. Script tạo UNet và VAE nhỏ với trọng số ngẫu nhiên, chạy pipeline chính thức trên hai kích thước, kiểm tra seed và nền rồi dọn file tạm. Kết quả chỉ kiểm chứng đường chạy. Khi chuyển sang máy GPU, chạy lại `bash scripts/setup.sh deco` với bản CUDA phù hợp.
+
+```bash
+DECO_TORCH_BACKEND=cpu bash scripts/setup.sh deco
+bash scripts/run.sh scripts/smoke_deco.py
+```
 
 ## Môi trường và GPU
 
@@ -27,7 +69,8 @@ Mỗi worker chạy bằng `python -I`, nhận đường dẫn và tham số JSO
 | UI, Manager, Gemini | 3.12 | Gradio 5, google-genai | chạy bằng .venvs/ui/bin/python |
 | Pose và Hands | 3.12 | MediaPipe 0.10.21, NumPy 1, OpenCV contrib | POSE_ENV_PYTHON |
 | Phụ kiện | 3.12 | Ultralytics 8.3.228, Torch CPU, OpenCV | YOLO_ENV_PYTHON |
-| CatVTON | 3.11 | Torch 2.4, Diffusers 0.25, Hub 0.25 | CATVTON_ENV_PYTHON |
+| DeCo-VTON | 3.12 | Torch 2.8, Diffusers 0.35.1, Transformers 4.46.3 | DECOVTON_ENV_PYTHON |
+| CatVTON (tuỳ chọn) | 3.11 | Torch 2.4, Diffusers 0.25, Hub 0.25 | CATVTON_ENV_PYTHON |
 | OOTDiffusion | 3.11 | Torch 2.4, Diffusers 0.24, ONNX Runtime 1.22.1 | OOT_ENV_PYTHON |
 | Qwen Image Edit | 3.11 | Torch 2.8, Diffusers 0.35.2, bitsandbytes | HAND_ENV_PYTHON |
 
@@ -35,16 +78,16 @@ Trên máy NVIDIA hỗ trợ BF16, chạy thêm các lệnh sau khi chuẩn bị
 
 ```bash
 bash scripts/setup.sh gpu
-export CATVTON_REPO_ROOT=/content/CatVTON
 export OOT_REPO_ROOT=/content/OOTDiffusion/run
 export CRAFTO_LOW_VRAM=1
 bash scripts/run.sh scripts/check_gpu.py
 bash scripts/run.sh
 ```
 
-- CatVTON cần bản mã nguồn tương thích có `model/pipeline.py`, `model/cloth_masker.py` và `utils.py`. URL GitHub Zheng-Chong/CatVTON trong notebook cũ trả về 404 khi kiểm tra. Dùng bản lưu tin cậy của nhóm. Worker tải `zhengchong/CatVTON` và mô hình nền `booksforcharlie/stable-diffusion-inpainting` qua Hugging Face.
+- `setup.sh gpu` cài ba môi trường `deco`, `oot`, `edit`. DeCo-VTON mặc định dùng Torch cu128, có thể chọn `DECO_TORCH_BACKEND=cu126` hoặc `cu129` theo driver. Môi trường riêng giúp tách phiên bản thư viện, các worker vẫn dùng chung driver NVIDIA và VRAM.
+- Chỉ khi muốn đối chứng CatVTON, chạy `bash scripts/setup.sh cat`, đặt `CATVTON_REPO_ROOT` đến thư mục mã nguồn rồi chạy `bash scripts/run.sh scripts/check_gpu.py cat`. CatVTON cần bản mã nguồn tương thích có `model/pipeline.py`, `model/cloth_masker.py` và `utils.py`. URL GitHub Zheng-Chong/CatVTON trong notebook cũ trả về 404 khi kiểm tra. Dùng bản lưu tin cậy của nhóm. Worker tải `zhengchong/CatVTON` và mô hình nền `booksforcharlie/stable-diffusion-inpainting` qua Hugging Face.
 - [OOTDiffusion](https://github.com/levihsu/OOTDiffusion/tree/13ef0faba266cdde9febc8ad39be2395bbb89d9c) dùng thư mục **run**, với trọng số `levihsu/OOTDiffusion` ở gốc dự án OOT và `openai/clip-vit-large-patch14` trong `checkpoints/clip-vit-large-patch14`. Notebook có ô tải. Dùng HD cho áo trên và DC cho các loại khác. ONNX Runtime 1.16.2 của cấu hình cũ lỗi nạp thư viện trên máy Linux thử nghiệm. Bản 1.22.1 chạy được bước import.
-- `HAND_EDIT_MODEL` mặc định là `ovedrive/qwen-image-edit-4bit`. Đặt `CRAFTO_LOW_VRAM=1` để giải phóng worker GPU sau mỗi tác vụ, đổi lại phải nạp lại mô hình. Mặc định giữ tiến trình để dùng lại. `CRAFTO_WORKER_TIMEOUT` mặc định 900 giây, gồm cả tải trọng số. Dùng `CRAFTO_DEVICE` cho CatVTON/Qwen, `OOT_DEVICE_ID` cho OOT. YOLOE mặc định dùng CPU.
+- `HAND_EDIT_MODEL` mặc định là `ovedrive/qwen-image-edit-4bit`. Đặt `CRAFTO_LOW_VRAM=1` để bật VAE tiling cho DeCo-VTON và giải phóng worker GPU sau mỗi tác vụ, đổi lại phải nạp lại mô hình. Mặc định giữ tiến trình để dùng lại. `CRAFTO_WORKER_TIMEOUT` mặc định 900 giây, gồm cả tải trọng số. Dùng `CRAFTO_DEVICE` cho DeCo-VTON/CatVTON/Qwen, `OOT_DEVICE_ID` cho OOT. YOLOE mặc định dùng CPU.
 - `scripts/check_gpu.py` có thể nhận tên riêng như `oot edit`. Công cụ kiểm tra import và CUDA, chưa kiểm tra trọng số hay khả năng sinh ảnh. Kiểm tra dung lượng ổ đĩa, VRAM, quyền truy cập và giấy phép từng mô hình trước khi chạy.
 - Đặt `GEMINI_API_KEY` qua trình quản lý secret, hoặc `GEMINI_KEY_FILE` trỏ đến file JSON ngoài repo có trường `api_key`. Tuỳ chỉnh `GEMINI_MODEL` và `LLM_MODEL` theo tài khoản. Chỉ đọc khoá khi gọi S2. Thiếu khoá, lỗi API hoặc kế hoạch không hợp lệ sẽ giữ ảnh trước và báo cần xem lại.
 - **Quyền riêng tư**. S2 gửi ảnh người, trang phục, ảnh hiện tại và ý định tới Gemini. Các baseline VLM cũng gửi ảnh. Chỉ dùng ảnh có sự đồng ý phù hợp. Ảnh, mask, prompt và báo cáo lưu trên ổ đĩa cho tới khi được xoá. Mặc định chỉ lắng nghe cục bộ. Tránh mở `--share` cho dịch vụ có thể dùng khoá hoặc GPU của bạn.
@@ -53,7 +96,7 @@ bash scripts/run.sh
 
 Các giá trị khởi tạo nằm ở `agents/signals.py`. Cần hiệu chỉnh bằng validation độc lập trước khi báo cáo kết quả.
 
-1. Trừ trung điểm hông, chia độ dài từ hông đến trung điểm vai, tính cosine trên giao các mốc có visibility ≥ 0,50. Thiếu mốc neo hoặc thân dài bằng 0 trả về null. Chọn điểm cao hơn, hoà ưu tiên CatVTON. Δ là chênh lệch tuyệt đối. Nếu thiếu một điểm, Δ là null và Manager đánh dấu nghi ngờ.
+1. Trừ trung điểm hông, chia độ dài từ hông đến trung điểm vai, tính cosine trên giao các mốc có visibility ≥ 0,50. Thiếu mốc neo hoặc thân dài bằng 0 trả về null. Chọn điểm cao hơn, hoà ưu tiên ứng viên thứ nhất (mặc định DeCo-VTON). Δ là chênh lệch tuyệt đối. Nếu thiếu một điểm, Δ là null và Manager đánh dấu nghi ngờ.
 2. Ghép tay theo khoảng cách cổ tay. Với 21 mốc mỗi tay, chuẩn hoá ba đốt theo tổng chiều dài từng ngón. Lấy q lớn nhất giữa cờ lệch số tay, 1 trừ độ tin cậy thấp hơn và độ lệch tỉ lệ tương đối lớn nhất. Hai ảnh đều không thấy tay cho q=0. MediaPipe Hands phiên bản này chỉ cung cấp điểm phân loại trái/phải, được dùng làm tín hiệu gần đúng. Đây không phải xác suất tay bị lỗi.
 3. YOLOE xét ring, watch, bracelet, necklace. Ghi số lượng, confidence và IoU của hợp mask từng lớp so với ảnh gốc sau resize. Chỉ tự dán khi mọi detection gốc của lớp đạt 0,60, đích không thấy ở ngưỡng 0,15 và có mask. Nếu chỉ mất một trong nhiều món, độ tin cậy ở vùng giữa hai ngưỡng, hoặc vùng quanh mask thay đổi nhiều, S2 xem xét. Phép thử che khuất dùng sai khác tuyệt đối trung bình trên từng kênh RGB ngoài mask trong hộp mở rộng, ngưỡng 35/255. Đây là heuristic, có thể bỏ sót che khuất hoặc sai lệch vị trí. Không tự dán trước khi xem xét ý định người dùng.
 4. Chuyển S2 khi pose < 0,95, Δ < 0,005, thiếu điểm, q > 0,45, phụ kiện mơ hồ hoặc có yêu cầu chưa xác nhận. Sau sửa, kiểm lại ảnh mới bằng S1 và tính lại pose. Δ chỉ xét lúc chọn ứng viên vì cặp ban đầu không đổi. Không dán lại món VLM xác định bị che. Nếu S2 xác nhận ảnh hiện tại đã đạt và không sửa, vòng lặp dừng. Một lệnh sửa không chứng minh ý định đã được đáp ứng. Nên chọn K ≥ 2 để còn lượt xác nhận sau sửa.
@@ -61,10 +104,10 @@ Các giá trị khởi tạo nằm ở `agents/signals.py`. Cần hiệu chỉnh
 
 ## Thí nghiệm dùng chung ứng viên
 
-Chuẩn bị JSONL, mỗi dòng một mẫu. Tách riêng validation và test, paired và unpaired, từng bộ dữ liệu. Nhãn `needs_fix` tuỳ chọn áp dụng cho ảnh sau S1, do người hoặc giám khảo độc lập cung cấp.
+Chuẩn bị JSONL, mỗi dòng một mẫu. Chỉ dùng một trong hai khoá `decovton` hoặc `catvton` cùng với `oot`. Với ảnh đã sinh, đặt đúng `deco_dataset` và `deco_resolution` của lần sinh. Báo cáo CatVTON cũ vẫn đọc được. Không trộn hai loại bộ sinh trong một lần replay. Tách riêng validation và test, paired và unpaired, từng bộ dữ liệu. Nhãn `needs_fix` tuỳ chọn áp dụng cho ảnh sau S1, do người hoặc giám khảo độc lập cung cấp.
 
 ```json
-{"id":"001","person":"P.png","cloth":"G.png","catvton":"cat.png","oot":"oot.png","cloth_type":"upper","split":"validation","needs_fix":true}
+{"id":"001","person":"P.png","cloth":"G.png","decovton":"deco.png","deco_dataset":"vitonhd","deco_resolution":1024,"oot":"oot.png","cloth_type":"upper","split":"validation","needs_fix":true}
 ```
 
 ```bash

@@ -180,6 +180,172 @@ class Workflow(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_workflow(self.source, self.source, candidates=(self.candidate, None))
 
+    def generate_fixture(self, kind, job, **settings):
+        output = job.get("output_path") or job["output"]
+        Path(output).write_bytes(Path(self.source).read_bytes())
+        if "mask_output" in job:
+            Path(job["mask_output"]).write_bytes(Path(self.mask).read_bytes())
+        if kind == "deco":
+            with Image.open(job["mask"]) as mask:
+                self.assertEqual(mask.getextrema(), (0, 255))
+                self.assertEqual(mask.getpixel((15, 15)), 255)
+        return {"output_image": output}
+
+    def test_deco_uses_oot_mask_and_correct_presets_without_cat(self):
+        (self.root / "utils_ootd.py").touch()
+        for kind, mode, dataset in [
+            ("upper", "hd", "vitonhd"),
+            ("lower", "dc", "dresscode"),
+            ("overall", "dc", "dresscode"),
+        ]:
+            with (
+                self.subTest(kind=kind),
+                patch.dict("os.environ", {"OOT_REPO_ROOT": str(self.root)}),
+                patch("agents.tryon_agent.call", side_effect=self.generate_fixture) as calls,
+            ):
+                report = run_workflow(
+                    self.source, self.source, kind, mode="s1", output_dir=self.root
+                )
+                self.assertEqual([c.args[0] for c in calls.call_args_list], ["oot", "deco"])
+                oot, deco = calls.call_args_list
+                self.assertEqual(oot.kwargs["mode"], mode)
+                self.assertEqual(deco.kwargs["dataset"], dataset)
+                self.assertEqual(deco.kwargs["resolution"], 1024)
+                self.assertEqual(oot.args[1]["mask_output"], deco.args[1]["mask"])
+                self.assertEqual(deco.args[1]["steps"], 50)
+                self.assertEqual(deco.args[1]["guidance_scale"], 2.5)
+                self.assertEqual(report["artifacts"]["deco_mask"], deco.args[1]["mask"])
+                self.assertEqual(report["tryon"]["decovton_meta"]["mask_source"], "oot")
+                self.assertNotIn("catvton", report["artifacts"])
+                sel = report["tryon"]["selection"]
+                self.assertEqual(sel["selected_model"], "decovton")
+                self.assertEqual(sel["similarity_decovton"], 1)
+                self.assertNotIn("similarity_catvton", sel)
+
+    def test_deco_supplied_mask_and_offline_checkpoints(self):
+        (self.root / "utils_ootd.py").touch()
+        binary = Image.new("L", (50, 50))
+        binary.paste(1, (10, 10, 20, 20))
+        binary.save(self.mask)
+        env = {
+            "OOT_REPO_ROOT": str(self.root),
+            "CRAFTO_LOW_VRAM": "1",
+            "DECOVTON_MODEL_DIR": "/weights",
+            "DECOVTON_VAE": "/vae",
+            "DECOVTON_SCHEDULER": "/sd",
+        }
+        with (
+            patch.dict("os.environ", env),
+            patch("agents.tryon_agent.call", side_effect=self.generate_fixture) as calls,
+        ):
+            report = run_workflow(
+                self.source,
+                self.source,
+                mode="s1",
+                output_dir=self.root,
+                deco_dataset="dresscode",
+                deco_resolution=512,
+                deco_mask=self.mask,
+                primary_cfg=3,
+                primary_steps=22,
+                seed=10,
+            )
+        oot, deco = calls.call_args_list
+        self.assertNotIn("mask_output", oot.args[1])
+        self.assertEqual(
+            deco.kwargs,
+            {
+                "device": "cuda",
+                "dataset": "dresscode",
+                "resolution": 512,
+                "model_dir": "/weights",
+                "vae_repo": "/vae",
+                "scheduler_repo": "/sd",
+                "low_vram": True,
+            },
+        )
+        self.assertEqual(deco.args[1]["steps"], 22)
+        self.assertEqual(deco.args[1]["guidance_scale"], 3)
+        self.assertEqual(deco.args[1]["seed"], 10)
+        self.assertEqual(report["tryon"]["decovton_meta"]["mask_source"], "provided")
+        self.assertNotEqual(report["artifacts"]["deco_mask"], self.mask)
+
+    def test_deco_invalid_inputs_fail_before_generation(self):
+        (self.root / "utils_ootd.py").touch()
+        with (
+            patch.dict("os.environ", {"OOT_REPO_ROOT": str(self.root)}),
+            patch("agents.tryon_agent.call") as calls,
+        ):
+            for options in [
+                {"primary_model": "../invalid"},
+                {"deco_mask": self.source},
+                {"deco_resolution": 768},
+                {"cloth_type": "lower", "deco_dataset": "vitonhd"},
+                {"cloth_type": "overall", "oot_mode": "hd"},
+                {"primary_model": "decovton", "catvton_steps": 20},
+            ]:
+                with self.subTest(options=options), self.assertRaises(ValueError):
+                    run_workflow(self.source, self.source, output_dir=self.root, **options)
+            calls.assert_not_called()
+
+    def test_cache_distinguishes_models_presets_and_mask_content(self):
+        from app import run_integrated_workflow
+
+        (self.root / "utils_ootd.py").touch()
+        (self.root / "model").mkdir()
+        (self.root / "model/pipeline.py").touch()
+
+        def click(cache, **options):
+            return run_integrated_workflow(
+                self.source,
+                self.source,
+                "upper",
+                40,
+                2.5,
+                40,
+                2,
+                12,
+                0.5,
+                "auto",
+                "s1",
+                1,
+                "",
+                0.95,
+                0,
+                0.45,
+                0.15,
+                0.6,
+                None,
+                None,
+                cache,
+                **options,
+            )[-1]
+
+        env = {"OOT_REPO_ROOT": str(self.root), "CATVTON_REPO_ROOT": str(self.root)}
+        with (
+            patch.dict("os.environ", env),
+            patch(
+                "app.run_workflow",
+                side_effect=lambda *a, **kw: run_workflow(*a, output_dir=self.root, **kw),
+            ),
+            patch("agents.tryon_agent.call", side_effect=self.generate_fixture) as calls,
+        ):
+            first = click(None)
+            click(first)
+            self.assertEqual(calls.call_count, 2)
+            click(first, primary_model="catvton")
+            click(first, deco_dataset="dresscode")
+            click(first, deco_resolution=512)
+            explicit = click(first, deco_mask=self.mask)
+            self.assertEqual(calls.call_count, 10)
+            click(explicit, deco_mask=self.mask)
+            self.assertEqual(calls.call_count, 10)
+            with Image.open(self.mask) as img:
+                img.putpixel((0, 0), 255)
+                img.save(self.mask)
+            click(explicit, deco_mask=self.mask)
+            self.assertEqual(calls.call_count, 12)
+
     def test_cache_survives_mode_switch_but_not_seed_change(self):
         from app import run_integrated_workflow
 
@@ -217,6 +383,7 @@ class Workflow(unittest.TestCase):
                 None,
                 None,
                 cache,
+                primary_model="catvton",
             )
 
         def temporary_run(*args, **kwargs):

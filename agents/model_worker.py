@@ -153,6 +153,100 @@ def cat_worker(root, device, base_model_path, resume_path, mixed_precision, allo
     return infer
 
 
+def deco_worker(device, dataset, resolution, model_dir, vae_repo, scheduler_repo, low_vram):
+    from contextlib import nullcontext
+
+    import torch
+    from decovton import DeCoVTONPipeline, resolve_size, resolve_subfolder
+    from diffusers.image_processor import VaeImageProcessor
+    from PIL import Image, ImageFilter
+
+    device = torch.device(device)
+    dtype = torch.float32
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("DeCo-VTON chưa nhận CUDA. Kiểm tra scripts/check_gpu.py deco.")
+        torch.cuda.set_device(device.index or 0)
+        dtype = (
+            torch.bfloat16
+            if torch.cuda.is_bf16_supported(including_emulation=False)
+            else torch.float16
+        )
+
+    height, width = resolve_size(resolution)
+    subfolder = resolve_subfolder(dataset, resolution)
+    if model_dir:
+        checkpoint = Path(model_dir) / Path(subfolder).parent
+        if not (checkpoint / "unet/config.json").is_file():
+            raise ValueError(f"Thiếu {checkpoint}/unet/config.json. Kiểm tra DECOVTON_MODEL_DIR.")
+        source = {"base_model_path": str(checkpoint)}
+    else:
+        source = {"hf_repo": "levinna/DeCo-VTON", "subfolder": subfolder}
+    pipeline = DeCoVTONPipeline.from_vton_checkpoint(
+        **source, vae_repo=vae_repo, scheduler_repo=scheduler_repo, torch_dtype=dtype
+    ).to(device)
+    if low_vram:
+        pipeline.enable_memory_efficient_mode()
+    processor = VaeImageProcessor(vae_scale_factor=8)
+    mask_processor = VaeImageProcessor(
+        vae_scale_factor=8, do_normalize=False, do_binarize=True, do_convert_grayscale=True
+    )
+
+    def rgb_tensor(image):
+        return processor.preprocess(image, height=height, width=width).to(device, dtype)
+
+    @torch.inference_mode()
+    def infer(person, cloth, mask, output, steps, guidance_scale, seed):
+        with Image.open(person) as image:
+            original = image.convert("RGB")
+        with Image.open(cloth) as image:
+            garment = image.convert("RGB")
+        with Image.open(mask) as image:
+            region = image.convert("L")
+        mask_t = mask_processor.preprocess(region, height=height, width=width)
+        if mask_t.min() == mask_t.max():
+            raise ValueError("Mask DeCo-VTON cần cả vùng trắng thử đồ và vùng đen giữ nguyên.")
+        mask_t = mask_t.to(device, dtype)
+        # Upstream stacks the masked person above the garment, then encodes each half.
+        condition = torch.cat([rgb_tensor(original) * (mask_t < 0.5), rgb_tensor(garment)], dim=2)
+        if seed == -1:
+            seed = int.from_bytes(os.urandom(4), "little") % (2**31)
+        torch.manual_seed(seed)  # The VAE samples without the diffusion generator.
+        generator = torch.Generator(device=device).manual_seed(seed)
+        context = torch.autocast("cuda", dtype=dtype) if device.type == "cuda" else nullcontext()
+        with context:
+            results, _ = pipeline(
+                condition_image=condition,
+                mask=mask_t,
+                num_inference_steps=steps,
+                guidance_scale=guidance_scale,
+                generator=generator,
+                output_type="pil",
+                scheduler_type="ddim",
+                eta=1.0,
+                concat_mode="latent",
+            )
+        result = results[0]
+        background = original.resize(result.size, Image.Resampling.LANCZOS)
+        region = region.resize(result.size, Image.Resampling.NEAREST)
+        feather = region.filter(ImageFilter.GaussianBlur((height // 50) | 1))
+        Image.composite(result, background, feather).save(output)
+        return {
+            "output_image": output,
+            "checkpoint": subfolder,
+            "source": "local" if model_dir else "levinna/DeCo-VTON",
+            "width": width,
+            "height": height,
+            "seed": seed,
+            "dtype": str(dtype),
+            "sampler": "ddim",
+            "repaint": True,
+            "vae_tiling": low_vram,
+        }
+
+    return infer
+
+
 def oot_worker(root, mode, device_id):
     os.chdir(root)
     import torch
@@ -174,7 +268,7 @@ def oot_worker(root, mode, device_id):
     oot_model = (OOTDiffusionHD if mode == "hd" else OOTDiffusionDC)(device_id)
     model_type = mode
 
-    def _infer(person, cloth, cloth_type, output, steps, guidance_scale, seed):
+    def _infer(person, cloth, cloth_type, output, steps, guidance_scale, seed, mask_output=None):
         category = 0 if model_type == "hd" else cat_map.get(cloth_type, 0)
         with torch.no_grad():
             garm_img = Image.open(cloth).convert("RGB").resize((768, 1024))
@@ -188,6 +282,12 @@ def oot_worker(root, mode, device_id):
                 keypoints,
             )
             mask = mask.resize((768, 1024), Image.NEAREST)
+            if mask_output:
+                if mask.getextrema() != (0, 255):
+                    raise ValueError(
+                        "OOT không tìm được vùng thử đồ. Kiểm tra ảnh và loại trang phục."
+                    )
+                mask.convert("L").save(mask_output)
             mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)
             masked_vton_img = Image.composite(mask_gray, vton_img, mask)
             images = oot_model(
@@ -246,6 +346,7 @@ if __name__ == "__main__":
         "pose": pose_worker,
         "yolo": yolo_worker,
         "cat": cat_worker,
+        "deco": deco_worker,
         "oot": oot_worker,
         "edit": edit_worker,
     }

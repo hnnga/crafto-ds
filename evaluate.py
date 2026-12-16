@@ -16,11 +16,18 @@ def collect(samples, directory):
     from app import run_workflow
 
     for sample in samples:
+        models = [name for name in ("decovton", "catvton") if name in sample]
+        if len(models) != 1:
+            raise ValueError("Mỗi mẫu phải có đúng một ảnh decovton hoặc catvton.")
+        primary = models[0]
         report = run_workflow(
             sample["person"],
             sample["cloth"],
             sample.get("cloth_type", "upper"),
-            candidates=(sample["catvton"], sample["oot"]),
+            candidates=(sample[primary], sample["oot"]),
+            primary_model=primary,
+            deco_dataset=sample.get("deco_dataset", "auto"),
+            deco_resolution=sample.get("deco_resolution", 1024),
             mode="always",
             budget=1,
             output_dir=directory,
@@ -51,7 +58,16 @@ def load_pairs(rows):
             or r["status"] in ("s2_error", "missing_key")
         ):
             raise ValueError(f"{item['id']}: cần kết quả luôn S2, K=1, không ý định, không lỗi.")
-        config = (item.get("split"), r["thresholds"], report["models"], report["tryon"]["reused"])
+        inputs = report.get("inputs", {})
+        config = (
+            item.get("split"),
+            r["thresholds"],
+            report["models"],
+            report["tryon"]["reused"],
+            inputs.get("primary_model", "catvton"),
+            inputs.get("deco_dataset"),
+            inputs.get("deco_resolution"),
+        )
         if reference is not None and reference != config:
             raise ValueError("Không trộn split, cấu hình mô hình, ngưỡng hoặc cách sinh ảnh.")
         reference = config

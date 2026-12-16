@@ -39,6 +39,16 @@ class Baselines(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compare("gate", self.report, self.api)
 
+    def test_deco_best_of_two(self):
+        self.report["inputs"] = {"primary_model": "decovton"}
+        paths = self.report["artifacts"]
+        paths["decovton"] = paths.pop("catvton")
+        with patch.object(self.api, "ask", return_value={"choice": "A"}) as ask:
+            result = compare("best_of_two", self.report, self.api)
+            self.assertEqual(ask.call_args.args[-1], ["p", "c", "a", "b"])
+            self.assertEqual(result["choice"], "decovton")
+            self.assertEqual(result["image"], "a")
+
     def test_independent_judge(self):
         with self.assertRaises(ValueError):
             compare("judge_s1", self.report, self.api)
