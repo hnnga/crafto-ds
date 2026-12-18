@@ -18,7 +18,7 @@ def pose():
 
 
 def hand(x):
-    return {"wrist": [x, 0.2], "confidence": 0.95, "points": [[x, y, 0] for y in range(21)]}
+    return {"wrist": [x, 0.2], "presence": 0.95, "points": [[x, y, 0] for y in range(21)]}
 
 
 class Signals(unittest.TestCase):
@@ -50,15 +50,47 @@ class Signals(unittest.TestCase):
 
     def test_hands(self):
         a = [hand(0.1), hand(0.9)]
-        self.assertEqual(hand_signals([], [])["max_q"], 0)
-        self.assertEqual(hand_signals(a, a[:1])["max_q"], 1)
+        missing = hand_signals(a, a[:1])
+        self.assertEqual(missing["max_q"], 1)
+        self.assertAlmostEqual(missing["hands"][0]["q"], 0.05)
+        self.assertFalse(missing["hands"][1]["matched"])
+        self.assertEqual(hand_signals(a[:1], a)["max_q"], 1)
         self.assertAlmostEqual(hand_signals(a, a[::-1])["max_q"], 0.05)
         b = copy.deepcopy(a)
-        b[0]["confidence"] = 0.2
-        self.assertAlmostEqual(hand_signals(a, b)["max_q"], 0.8)
+        b[0]["presence"] = 0.52
+        self.assertAlmostEqual(hand_signals(a, b)["max_q"], 0.48)
+        self.assertAlmostEqual(hand_signals(b, a)["max_q"], 0.48)
         b = copy.deepcopy(a)
         b[0]["points"][6] = b[0]["points"][5]
         self.assertEqual(hand_signals(a, b)["max_q"], 1)
+
+    def test_presence_is_independent_of_handedness_and_scale(self):
+        a = hand(0.4)
+        b = hand(0.4) | {"confidence": 0.50, "presence": 0.98}
+        b["points"] = [[2 * x, 2 * y, 2 * z] for x, y, z in b["points"]]
+        result = hand_signals([a], [b])["hands"][0]
+        self.assertAlmostEqual(result["q"], 0.05)
+        self.assertEqual(result["original_presence"], 0.95)
+        self.assertEqual(result["presence"], 0.98)
+        b.pop("presence")
+        self.assertEqual(hand_signals([a], [b])["max_q"], 1)
+        b["presence"] = 0.99
+        b["points"].pop()
+        self.assertEqual(hand_signals([a], [b])["max_q"], 1)
+
+    def test_unobserved_out_of_frame_and_missed_hands(self):
+        self.assertIsNone(hand_signals([], [])["max_q"])
+        p = pose()
+        p[15][0] = -0.01  # left wrist is outside the frame
+        for i in (18, 20, 22):
+            p[i][2] = 0.4  # right wrist visible but fingers occluded
+        self.assertIsNone(hand_signals([], [], pose=p)["max_q"])
+        p[18][2] = 0.7
+        self.assertIsNone(hand_signals([], [], pose=p, visibility=0.8)["max_q"])
+        missed = hand_signals([], [], pose=p)
+        self.assertEqual(missed["missing_landmarks"], 1)
+        self.assertEqual(missed["max_q"], 1)
+        self.assertEqual(hand_signals([hand(0.3)], [hand(0.3)], pose=pose())["max_q"], 1)
 
     def test_accessory_boundaries_and_duplicates(self):
         def sample(scores):
@@ -87,6 +119,10 @@ class Signals(unittest.TestCase):
             "intent_pending": False,
         }
         self.assertEqual(reasons(s, t), [])
+        s["hand"] = hand_signals([], [])
+        self.assertEqual(reasons(s, t), [])
+        s["hand"] = hand_signals([], [], pose=pose())
+        self.assertEqual(reasons(s, t), ["hand"])
         s.update(
             delta=None,
             s_pose=None,

@@ -44,6 +44,7 @@ class Workflow(unittest.TestCase):
         Image.new("RGB", (50, 50), "white").save(self.source)
         Image.new("RGB", (50, 50), "white").save(self.candidate)
         self.missing = False
+        self.visible_hand = False
         self.mask = str(self.root / "mask.png")
         m = Image.new("L", (50, 50))
         m.paste(255, (10, 10, 20, 20))
@@ -61,6 +62,8 @@ class Workflow(unittest.TestCase):
         path = Path(job["image_path"])
         if kind == "pose":
             points = [[0.3, 0.3, 1] for _ in range(33)]
+            points[15][2] = float(self.visible_hand)
+            points[16][2] = 0
             points[23:25] = [[0.4, 0.7, 1], [0.6, 0.7, 1]]
             return {"pose": points, "hands": []}
         if kind != "yolo":
@@ -90,8 +93,59 @@ class Workflow(unittest.TestCase):
         return r["refinement"]
 
     def test_clean_never_contacts_api(self):
-        self.assertEqual(self.workflow()["status"], "accepted")
+        r = self.workflow()
+        self.assertEqual(r["status"], "accepted")
+        self.assertIsNone(r["iterations"][0]["signals"]["hand"]["max_q"])
         self.assertFalse(self.api.inputs)
+
+    def test_missing_hand_evidence_needs_visual_confirmation(self):
+        self.visible_hand = True
+        self.api = Responses(assessment(), {"steps": []})
+        r = self.workflow()
+        self.assertEqual(r["iterations"][0]["reasons"], ["hand"])
+        self.assertEqual(r["api_calls"], {"vlm": 1, "llm": 1})
+        self.assertEqual(r["status"], "confirmed")
+        self.assertEqual(len(self.api.inputs[0][2]), 3)
+        self.assertEqual(self.api.inputs[0][1]["signals"]["hand"]["missing_landmarks"], 1)
+
+    def test_low_presence_then_confirmed_edit_is_checked_again(self):
+        self.visible_hand = True
+
+        def worker(kind, job, **settings):
+            result = self.worker(kind, job, **settings)
+            if kind == "pose":
+                selected = Path(job["image_path"]).name == "selected_best.png"
+                result["hands"].append(
+                    {
+                        "wrist": [0.3, 0.3],
+                        "points": [[0, y, 0] for y in range(21)],
+                        "presence": 0.52 if selected else 0.96,
+                    }
+                )
+            return result
+
+        self.api = Responses(
+            assessment(edit=True, distorted=True),
+            {"steps": [{"operator": "hand_edit", "prompt": "Fix left fingers"}]},
+        )
+        with patch("agents.perception_agents.call", side_effect=worker):
+            r = self.workflow()
+        before, after = r["iterations"]
+        self.assertEqual(before["reasons"], ["hand"])
+        self.assertAlmostEqual(before["signals"]["hand"]["max_q"], 0.48)
+        self.assertAlmostEqual(after["signals"]["hand"]["max_q"], 0.04)
+        self.assertEqual(r["status"], "accepted")
+        self.assertEqual(r["api_calls"], {"vlm": 1, "llm": 1})
+
+    def test_unconfirmed_hand_edit_is_blocked(self):
+        self.visible_hand = True
+        self.api = Responses(
+            assessment(edit=True),
+            {"steps": [{"operator": "hand_edit", "prompt": "Fix fingers"}]},
+        )
+        r = self.workflow()
+        self.assertEqual(r["status"], "s2_error")
+        self.assertNotIn("execution", r["iterations"][0])
 
     def test_s1_only_and_zero_budget(self):
         for mode, budget in [("s1", 2), ("adaptive", 0), ("always", 0)]:

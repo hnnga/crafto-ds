@@ -85,7 +85,13 @@ class ManagerAgent(BaseAgent):
                 "reasons": flags,
             }
             history.append(row)
-            summary = f"Kiểm tra {rounds} · q tay = {signals['hand']['max_q']:.3f}"
+            hand = signals["hand"]
+            q = hand["max_q"]
+            summary = f"Kiểm tra {rounds} · " + (
+                "không đủ dữ liệu tay" if q is None else f"q tay = {q:.3f}"
+            )
+            if hand["missing_landmarks"]:
+                summary += " · thiếu mốc tay trong khung hình"
             if targets:
                 summary += " · đã dán " + ", ".join(targets)
             if rounds == 0:

@@ -1,5 +1,6 @@
 """Local-only integration check. Bundled photos are test fixtures, not generated VTONs."""
 
+import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,6 +8,7 @@ from tempfile import TemporaryDirectory
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agents.perception_agents import landmarks
 from agents.workers import close_workers
 from app import run_workflow
 
@@ -23,10 +25,22 @@ def main():
         sel = fast["tryon"]["selection"]
         assert sel["selected_model"] == "decovton" and sel["s_pose"] > 0.999
         row = fast["refinement"]["iterations"][0]
-        assert row["signals"]["hand"]["count"] == 2
+        if not os.getenv("ACCESSORY_MODEL_PATH"):
+            assert fast["models"]["accessory"] == "yoloe-26l-seg.pt"
+        hand = row["signals"]["hand"]
+        assert hand["count"] == 2 and hand["missing_landmarks"] == 0
+        for item in hand["hands"]:
+            assert 0.5 <= item["presence"] <= 1 and item["matched"]
+            assert item["ratio_deviation"] < 1e-5
+            assert abs(item["q"] - (1 - item["presence"])) < 1e-5
+        # The same graph must not leak packets between consecutive unrelated images.
+        assert not landmarks("clothes/1.png")["hands"]
+        single = landmarks("person/2.png")["hands"]
+        assert len(single) == 1 and len(single[0]["points"]) == 21
+        assert 0.5 <= single[0]["presence"] <= 1
         assert row["signals"]["accessories"]["classes"]["watch"]["original_count"] == 1
         assert not sum(fast["refinement"]["api_calls"].values())
-        print("Pose + hands + watch OK", sel)
+        print("Pose + hands + watch OK", fast["models"]["accessory"], "q =", hand["max_q"])
         # Cover just the segmented watch in a temporary fixture, keeping its context.
         session = Path(fast["artifacts"]["session_dir"])
         with Image.open(session / "masks/person_input/mask_0.png") as mask:

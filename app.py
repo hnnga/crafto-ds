@@ -176,7 +176,11 @@ def run_workflow(
     refinement = manager.run(paths, tryon["selection"], mode, budget, intent)
     report = {
         "inputs": generation,
-        "models": api.models,
+        "models": {
+            **api.models,
+            "accessory": vision.weights.name,
+            "hands": "mediapipe-hands-presence-v1",
+        },
         "artifacts": artifacts,
         "tryon": tryon,
         "refinement": refinement,

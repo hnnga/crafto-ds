@@ -64,9 +64,24 @@ def _finger_ratios(points):
             yield length / total if total else 0.0
 
 
-def hand_signals(source, current):
-    """Match by closest wrists, independent of detection order or mirrored handedness."""
-    mismatch = len(source) != len(current)
+def _visible_hands(pose, visibility):
+    """Require both a wrist and a finger in frame before expecting hand landmarks."""
+    if not pose or len(pose) != 33:
+        return 0
+
+    def visible(i):
+        x, y, score = pose[i]
+        return score >= visibility and 0 <= x < 1 and 0 <= y < 1
+
+    # BlazePose left/right wrists, then corresponding pinky, index and thumb.
+    return sum(
+        visible(wrist) and any(visible(wrist + offset) for offset in (2, 4, 6))
+        for wrist in (15, 16)
+    )
+
+
+def hand_signals(source, current, *, pose=None, visibility=0.5):
+    """Score suspicion, not anatomical correctness. Only S2 can confirm a defect."""
     # MediaPipe configured for up to two hands. Pad missing detections explicitly.
     n = max(len(source), len(current))
     original = source + [None] * (n - len(source))
@@ -77,25 +92,38 @@ def hand_signals(source, current):
 
     scores = []
     for a, b in zip(original, min(permutations(detected), key=cost)):
-        confidence = min((h["confidence"] for h in (a, b) if h), default=0)
-        deviation = 0.0
-        if a and b:
+        # Never substitute a handedness classification for presence.
+        pa = a.get("presence") if a else None
+        pb = b.get("presence") if b else None
+        confidence = min(pa, pb) if pa is not None and pb is not None else None
+        deviation = None
+        if a and b and len(a["points"]) == len(b["points"]) == 21:
             ratios = zip(_finger_ratios(a["points"]), _finger_ratios(b["points"]))
             deviation = max(abs(x - y) / max(x, y) if max(x, y) else 1.0 for x, y in ratios)
+        # An extra/missing hand scores 1 on that hand only, not on its matched neighbour.
+        q = 1.0 if confidence is None or deviation is None else max(1 - confidence, deviation)
         scores.append(
             {
                 "wrist": (b or a)["wrist"],
+                "original_presence": pa,
+                "presence": pb,
                 "confidence": confidence,
                 "ratio_deviation": deviation,
                 "matched": bool(a and b),
-                "q": max(float(mismatch), 1 - confidence, deviation),
+                "q": q,
             }
         )
+    expected = _visible_hands(pose, visibility)
+    missing = max(0, expected - len(current))
+    # No hands in either image is unobserved, unless pose suggests a missed hand.
+    max_q = 1.0 if missing else max((s["q"] for s in scores), default=None)
     return {
         "original_count": len(source),
         "count": len(current),
+        "visible_in_pose": expected,
+        "missing_landmarks": missing,
         "hands": scores,
-        "max_q": max((s["q"] for s in scores), default=0.0),
+        "max_q": max_q,
     }
 
 
@@ -135,7 +163,8 @@ def reasons(signals, thresholds):
         flags.append("pose")
     if signals["initial"] and (signals["delta"] is None or signals["delta"] < thresholds.delta):
         flags.append("delta")
-    if signals["hand"]["max_q"] > thresholds.hand:
+    q = signals["hand"]["max_q"]
+    if q is not None and q > thresholds.hand:
         flags.append("hand")
     if signals["accessories"]["ambiguous"]:
         flags.append("accessory")

@@ -64,6 +64,10 @@ class LocalVision:
     def __init__(self, paths, thresholds):
         self.paths = paths
         self.thresholds = thresholds
+        models = Path(os.getenv("CRAFTO_MODEL_DIR", ENVS / "models"))
+        self.weights = Path(
+            os.getenv("ACCESSORY_MODEL_PATH", models / "yoloe-26l-seg.pt")
+        ).resolve()
         self._landmarks = {}
         self._detections = {}
 
@@ -81,8 +85,6 @@ class LocalVision:
 
     def detect(self, path):
         if path not in self._detections:
-            models = Path(os.getenv("CRAFTO_MODEL_DIR", ENVS / "models"))
-            weights = Path(os.getenv("ACCESSORY_MODEL_PATH", models / "yoloe-11l-seg.pt")).resolve()
             mask_dir = Path(self.paths.session_dir) / "masks" / Path(path).stem
             mask_dir.mkdir(parents=True, exist_ok=True)
             self._detections[path] = call(
@@ -92,7 +94,7 @@ class LocalVision:
                     "conf": self.thresholds.low,
                     "mask_dir": str(mask_dir),
                 },
-                model_path=str(weights),
+                model_path=str(self.weights),
                 labels=LABELS,
                 device=os.getenv("YOLO_DEVICE", "cpu"),
             )
@@ -122,10 +124,16 @@ class LocalVision:
                     acc["certain"].remove(label)
                     acc["ambiguous"].append(label)
                     acc["context_changed"].append(label)
+        body = self.body(path)
         return {
             "s_pose": self.pose_score(path),
             "accessories": acc,
-            "hand": hand_signals(self.body(original)["hands"], self.body(path)["hands"]),
+            "hand": hand_signals(
+                self.body(original)["hands"],
+                body["hands"],
+                pose=body["pose"],
+                visibility=self.thresholds.visibility,
+            ),
         }
 
     def restore(self, path, labels, output):

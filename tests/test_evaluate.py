@@ -49,6 +49,13 @@ class Replay(unittest.TestCase):
         self.assertTrue(adaptive["pareto"])
         self.assertFalse(slow["pareto"])
 
+    def test_replay_handles_unknown_hand_and_threshold_boundary(self):
+        for (_, report), q in zip(self.pairs, (None, 0.45, 0.48, 1.0)):
+            report["refinement"]["iterations"][0]["signals"]["hand"]["max_q"] = q
+        rows = replay(self.pairs, [{"pose": 0, "hand": 0.45}])
+        adaptive = next(row for row in rows if row["policy"] == "adaptive")
+        self.assertEqual([item["s2"] for item in adaptive["selected"]], [False, False, True, True])
+
     def test_collect_current_and_legacy_manifests(self):
         sample = {"id": "s", "person": "p", "cloth": "c", "oot": "b"}
         result = {"artifacts": {"session_dir": "out"}, "refinement": {"status": "accepted"}}

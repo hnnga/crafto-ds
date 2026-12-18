@@ -13,7 +13,8 @@ bash scripts/run.sh scripts/smoke.py
 bash scripts/run.sh
 ```
 
-- Script cài UI, MediaPipe và YOLOE vào ba môi trường riêng. Hai file trọng số YOLOE và MobileCLIP tải từ Ultralytics Assets v8.3.0 được kiểm tra SHA-256. Lần đầu sẽ chậm hơn do nạp mô hình.
+- Script cài UI, MediaPipe và YOLOE vào ba môi trường riêng. Script tải `yoloe-26l-seg.pt` và `mobileclip2_b.ts` từ [Ultralytics Assets v8.4.0](https://github.com/ultralytics/assets/releases/tag/v8.4.0) vào `.venvs/models` và kiểm tra SHA-256 của cả hai file. Lần đầu sẽ chậm hơn do nạp mô hình.
+- Nếu đã cài bản cũ, chạy `bash scripts/setup.sh yolo` rồi khởi động lại ứng dụng. Lệnh này chỉ cập nhật môi trường YOLOE và hai file trọng số. Để dùng bản mặc định, bỏ giá trị `ACCESSORY_MODEL_PATH` nếu đang trỏ tới checkpoint cũ. Nếu dùng `YOLO_ENV_PYTHON` riêng, cập nhật môi trường đó theo `requirements/yolo.txt`. Có thể đổi thư mục trọng số bằng `CRAFTO_MODEL_DIR` khi cài và khi chạy.
 - Smoke test dùng hai ảnh trong `person/` làm dữ liệu kiểm thử thay cho ứng viên. Nó che đồng hồ bằng mask trong bản sao tạm rồi kiểm tra việc phục hồi từng pixel. Đây chỉ là phép thử chức năng.
 - Trên giao diện cổng 7860, chọn ảnh người, trang phục và tên bộ sinh ứng viên thứ nhất, mở **Dùng cặp ứng viên có sẵn** và tải hai ảnh đầu ra tương ứng của cùng người và trang phục. Chọn **Chỉ S1**. Không cần GPU hay khoá Gemini cho đường chạy này. Có thể dùng ảnh mẫu như smoke test để xem cơ chế chọn.
 - Nếu để trống cả hai ô ứng viên, ứng dụng gọi hai bộ sinh trên GPU. Trong một phiên, bộ nhớ Gradio dùng lại cặp đã sinh khi ảnh vào và tham số sinh không đổi, kể cả seed -1. Đổi chế độ, ý định hay ngưỡng rồi chạy lại. Thay bộ sinh, checkpoint, độ phân giải hoặc nội dung mask sẽ làm mất hiệu lực của cặp đã lưu. Xoá bộ nhớ ứng viên để sinh lại. Khi so sánh thời gian, tách các lượt dùng lại ảnh (`tryon.reused`) khỏi lượt sinh thật.
@@ -68,7 +69,7 @@ Mỗi worker chạy bằng `python -I`, nhận đường dẫn và tham số JSO
 |---|---|---|---|
 | UI, Manager, Gemini | 3.12 | Gradio 5, google-genai | chạy bằng .venvs/ui/bin/python |
 | Pose và Hands | 3.12 | MediaPipe 0.10.21, NumPy 1, OpenCV contrib | POSE_ENV_PYTHON |
-| Phụ kiện | 3.12 | Ultralytics 8.3.228, Torch CPU, OpenCV | YOLO_ENV_PYTHON |
+| Phụ kiện | 3.12 | Ultralytics 8.4.240, Torch CPU, OpenCV | YOLO_ENV_PYTHON |
 | DeCo-VTON | 3.12 | Torch 2.8, Diffusers 0.35.1, Transformers 4.46.3 | DECOVTON_ENV_PYTHON |
 | CatVTON (tuỳ chọn) | 3.11 | Torch 2.4, Diffusers 0.25, Hub 0.25 | CATVTON_ENV_PYTHON |
 | OOTDiffusion | 3.11 | Torch 2.4, Diffusers 0.24, ONNX Runtime 1.22.1 | OOT_ENV_PYTHON |
@@ -97,12 +98,16 @@ bash scripts/run.sh
 Các giá trị khởi tạo nằm ở `agents/signals.py`. Cần hiệu chỉnh bằng validation độc lập trước khi báo cáo kết quả.
 
 1. Trừ trung điểm hông, chia độ dài từ hông đến trung điểm vai, tính cosine trên giao các mốc có visibility ≥ 0,50. Thiếu mốc neo hoặc thân dài bằng 0 trả về null. Chọn điểm cao hơn, hoà ưu tiên ứng viên thứ nhất (mặc định DeCo-VTON). Δ là chênh lệch tuyệt đối. Nếu thiếu một điểm, Δ là null và Manager đánh dấu nghi ngờ.
-2. Ghép tay theo khoảng cách cổ tay. Với 21 mốc mỗi tay, chuẩn hoá ba đốt theo tổng chiều dài từng ngón. Lấy q lớn nhất giữa cờ lệch số tay, 1 trừ độ tin cậy thấp hơn và độ lệch tỉ lệ tương đối lớn nhất. Hai ảnh đều không thấy tay cho q=0. MediaPipe Hands phiên bản này chỉ cung cấp điểm phân loại trái/phải, được dùng làm tín hiệu gần đúng. Đây không phải xác suất tay bị lỗi.
-3. YOLOE xét ring, watch, bracelet, necklace. Ghi số lượng, confidence và IoU của hợp mask từng lớp so với ảnh gốc sau resize. Chỉ tự dán khi mọi detection gốc của lớp đạt 0,60, đích không thấy ở ngưỡng 0,15 và có mask. Nếu chỉ mất một trong nhiều món, độ tin cậy ở vùng giữa hai ngưỡng, hoặc vùng quanh mask thay đổi nhiều, S2 xem xét. Phép thử che khuất dùng sai khác tuyệt đối trung bình trên từng kênh RGB ngoài mask trong hộp mở rộng, ngưỡng 35/255. Đây là heuristic, có thể bỏ sót che khuất hoặc sai lệch vị trí. Không tự dán trước khi xem xét ý định người dùng.
+2. Ghép tay theo khoảng cách cổ tay. Worker đọc `hand_presence_score` từ đồ thị CPU của MediaPipe 0.10.21, ghép với 21 mốc theo timestamp của từng tay. Điểm này đo độ tin cậy có tay trong vùng ảnh. Không dùng điểm phân loại trái/phải. Với mỗi cặp, lấy `q = max(1 − min(p_gốc, p_mới), độ_lệch_đốt)`. Độ lệch là giá trị lớn nhất của `|a − b| / max(a, b)` trên 15 tỉ lệ độ dài đốt 3D đã chuẩn hoá theo từng ngón. Đốt có cả hai tỉ lệ bằng 0 được đánh dấu nghi ngờ tối đa. Tay không ghép được, thiếu điểm hiện diện hoặc thiếu mốc có q = 1.
+   - Đối chiếu với Pose trên ảnh hiện tại. Mỗi bên cần cổ tay và ít nhất một mốc ngón nằm trong khung, đạt ngưỡng visibility. Nếu số tay này vượt số tay Hands nhận được, ghi `missing_landmarks` và đặt `max_q = 1` để yêu cầu kiểm tra.
+   - Nếu cả hai ảnh đều không phát hiện tay và Pose cũng không cho thấy tay trong khung, `max_q = null` (thiếu bằng chứng). Trường hợp này không tự kích hoạt S2. Điểm q chỉ dùng để sàng lọc. Khi lên S2, Gemini xem ảnh để phân biệt biến dạng với che khuất tự nhiên. Planner chỉ được dùng `hand_edit` nếu VLM trả về `distorted=true`.
+3. YOLOE-26L xét ring, watch, bracelet, necklace. Ghi số lượng, confidence và IoU của hợp mask từng lớp so với ảnh gốc sau resize. Chỉ tự dán khi mọi detection gốc của lớp đạt 0,60, đích không thấy ở ngưỡng 0,15 và có mask. Nếu chỉ mất một trong nhiều món, độ tin cậy ở vùng giữa hai ngưỡng, hoặc vùng quanh mask thay đổi nhiều, S2 xem xét. Phép thử che khuất dùng sai khác tuyệt đối trung bình trên từng kênh RGB ngoài mask trong hộp mở rộng, ngưỡng 35/255. Đây là heuristic, có thể bỏ sót che khuất hoặc sai lệch vị trí. Không tự dán trước khi xem xét ý định người dùng.
 4. Chuyển S2 khi pose < 0,95, Δ < 0,005, thiếu điểm, q > 0,45, phụ kiện mơ hồ hoặc có yêu cầu chưa xác nhận. Sau sửa, kiểm lại ảnh mới bằng S1 và tính lại pose. Δ chỉ xét lúc chọn ứng viên vì cặp ban đầu không đổi. Không dán lại món VLM xác định bị che. Nếu S2 xác nhận ảnh hiện tại đã đạt và không sửa, vòng lặp dừng. Một lệnh sửa không chứng minh ý định đã được đáp ứng. Nên chọn K ≥ 2 để còn lượt xác nhận sau sửa.
 5. K chặn số vòng S2, kể cả lượt gặp lỗi. Mỗi vòng có thể gồm VLM, Planner và sửa bằng Qwen hoặc mask. Bộ đếm API tính riêng số lần gọi SDK, kể cả thử lại. **Luôn S2** bắt buộc vào vòng đầu khi K > 0 rồi kiểm lại bằng S1. Đây là đối chứng cùng kiến trúc mới, không tái hiện nguyên trạng Manager LLM cũ. **Chỉ S1** và K=0 không gọi API. Nếu còn tín hiệu khi hết ngân sách, báo cáo có `needs_review=true`.
 
 ## Thí nghiệm dùng chung ứng viên
+
+Sau khi đổi YOLOE hoặc cách chấm tay, chạy lại `collect` trên các ứng viên đã lưu. Replay chỉ dùng tín hiệu có sẵn. `report.json` ghi tên checkpoint phụ kiện và phiên bản chấm tay trong `models` để tránh trộn dữ liệu trước và sau khi nâng cấp.
 
 Chuẩn bị JSONL, mỗi dòng một mẫu. Chỉ dùng một trong hai khoá `decovton` hoặc `catvton` cùng với `oot`. Với ảnh đã sinh, đặt đúng `deco_dataset` và `deco_resolution` của lần sinh. Báo cáo CatVTON cũ vẫn đọc được. Không trộn hai loại bộ sinh trong một lần replay. Tách riêng validation và test, paired và unpaired, từng bộ dữ liệu. Nhãn `needs_fix` tuỳ chọn áp dụng cho ảnh sau S1, do người hoặc giám khảo độc lập cung cấp.
 

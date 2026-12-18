@@ -7,36 +7,79 @@ import traceback
 from pathlib import Path
 
 
+def _hand_landmarker(mp):
+    """Read the actual presence score from the pinned MediaPipe Hands CPU graph."""
+    import atexit
+    from itertools import count
+
+    from mediapipe.python import resource_util
+
+    root = Path(mp.__file__).parent
+    resource_util.set_resource_dir(str(root.parent))
+    graph = mp.CalculatorGraph(
+        binary_graph_path=str(root / "modules/hand_landmark/hand_landmark_tracking_cpu.binarypb")
+    )
+    presence = "handlandmarkcpu__hand_presence_score"
+    landmarks = "single_hand_landmarks"
+    packets = {presence: {}, landmarks: {}}
+
+    def collect(stream, packet):
+        # Each candidate hand has its own internal timestamp. Rejected palms can
+        # emit a score without landmarks, so matching by list position is unsafe.
+        if not packet.is_empty():
+            packets[stream][packet.timestamp.value] = packet
+
+    for stream in packets:
+        graph.observe_output_stream(stream, collect)
+    graph.start_run(
+        {
+            "num_hands": mp.packet_creator.create_int(2),
+            "model_complexity": mp.packet_creator.create_int(1),
+            "use_prev_landmarks": mp.packet_creator.create_bool(False),
+        }
+    )
+    atexit.register(graph.close)
+    timestamps = count(33333, 33333)
+
+    def detect(rgb):
+        for stream_packets in packets.values():
+            stream_packets.clear()
+        image = mp.packet_creator.create_image_frame(image_format=mp.ImageFormat.SRGB, data=rgb)
+        graph.add_packet_to_input_stream("image", image.at(next(timestamps)))
+        graph.wait_until_idle()
+        h, w = rgb.shape[:2]
+        found = []
+        for ts, packet in packets[landmarks].items():
+            hand = mp.packet_getter.get_proto(packet).landmark
+            score = packets[presence].get(ts)
+            found.append(
+                {
+                    "presence": mp.packet_getter.get_float(score) if score is not None else None,
+                    "wrist": [hand[0].x, hand[0].y],
+                    "points": [[p.x * w, p.y * h, p.z * w] for p in hand],
+                }
+            )
+        return found
+
+    return detect
+
+
 def pose_worker():
     import cv2
     import mediapipe as mp
 
     pose = mp.solutions.pose.Pose(static_image_mode=True)
-    hands = mp.solutions.hands.Hands(static_image_mode=True, max_num_hands=2)
+    hands = _hand_landmarker(mp)
 
     def infer(image_path):
         bgr = cv2.imread(image_path)
         if bgr is None:
             raise ValueError(f"Không đọc được ảnh: {image_path}")
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        h, w = rgb.shape[:2]
         body = pose.process(rgb).pose_landmarks
-        result = hands.process(rgb)
-        found = []
-        for landmarks, side in zip(
-            result.multi_hand_landmarks or [], result.multi_handedness or []
-        ):
-            points = [[p.x * w, p.y * h, p.z * w] for p in landmarks.landmark]
-            found.append(
-                {
-                    "confidence": side.classification[0].score,
-                    "wrist": [points[0][0] / w, points[0][1] / h],
-                    "points": points,
-                }
-            )
         return {
             "pose": [[p.x, p.y, p.visibility] for p in body.landmark] if body else None,
-            "hands": found,
+            "hands": hands(rgb),
         }
 
     return infer
@@ -47,7 +90,12 @@ def yolo_worker(model_path, labels, device):
     from ultralytics import YOLOE
 
     # MobileCLIP resolves its .ts file relative to cwd.
-    os.chdir(Path(model_path).parent)
+    weights = Path(model_path)
+    if weights.name == "yoloe-26l-seg.pt":
+        for path in (weights, weights.with_name("mobileclip2_b.ts")):
+            if not path.is_file():
+                raise FileNotFoundError(f"Thiếu {path}. Chạy bash scripts/setup.sh yolo.")
+    os.chdir(weights.parent)
     model = YOLOE(model_path)
     model.set_classes(labels, model.get_text_pe(labels))
 

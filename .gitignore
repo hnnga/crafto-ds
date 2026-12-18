@@ -6,5 +6,6 @@ key.json
 outputs/
 *.pt
 mobileclip_blt.ts
+mobileclip2_b.ts
 .gradio/
 .ruff_cache/
