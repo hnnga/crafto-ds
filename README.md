@@ -100,7 +100,7 @@ bash scripts/run.sh
 - Point `OOT_REPO_ROOT` to the **run** directory in [OOTDiffusion](https://github.com/levihsu/OOTDiffusion/tree/13ef0faba266cdde9febc8ad39be2395bbb89d9c). Download `levihsu/OOTDiffusion` into the OOT project root and `openai/clip-vit-large-patch14` into `checkpoints/clip-vit-large-patch14`. The notebook includes a download cell. Use HD for tops and DC for the other garment types. The previous ONNX Runtime 1.16.2 failed to load on the Linux test machine. Version 1.22.1 passed the import check.
 - `HAND_EDIT_MODEL` defaults to `ovedrive/qwen-image-edit-4bit`. Workers stay loaded by default. Set `CRAFTO_LOW_VRAM=1` to enable VAE tiling in DeCo-VTON and release GPU workers after each task. This saves memory at the cost of reloading the models. `CRAFTO_WORKER_TIMEOUT` defaults to 900 seconds, including weight downloads. Use `CRAFTO_DEVICE` for DeCo-VTON, CatVTON, and Qwen, and `OOT_DEVICE_ID` for OOT. YOLOE runs on CPU by default.
 - `scripts/check_gpu.py` accepts worker names such as `oot edit`. It checks imports and CUDA availability. Verify the weights and image generation separately. Check disk space, VRAM, access permissions, and model licenses before running.
-- Set `GEMINI_API_KEY` through a secret manager or point `GEMINI_KEY_FILE` to a JSON file outside the repository with an `api_key` field. Set `GEMINI_MODEL` and `LLM_MODEL` according to your account access. The app reads the key when S2 makes a request. A missing key, API error, or invalid plan keeps the previous image and flags the result for review.
+- Set `GEMINI_API_KEY` through a secret manager or point `GEMINI_KEY_FILE` to a JSON file outside the repository with an `api_key` field. Set `GEMINI_MODEL` and `LLM_MODEL` according to your account access. The app reads the key when S2 makes a request. A missing key, API error, or unrecoverable plan keeps the previous image and flags the result for review.
 
 ### Privacy and public access
 
@@ -130,6 +130,14 @@ YOLOE-26L checks for rings, watches, bracelets, and necklaces. For each class it
 S2 reviews partial losses, intermediate confidence, or substantial changes around a mask. The occlusion check measures the mean absolute difference in each RGB channel outside the mask in an expanded bounding box. A channel difference above 35 on a 0–255 scale flags a change. This heuristic can miss occlusions or alignment errors.
 
 An available mask (`restorable`) still needs approval from the visual review before S2 can use it. If the VLM marks a watch as covered by a sleeve, the manager protects that class for the rest of the run. With a protected class, generative steps must declare `accessory_targets` (an empty list for unrelated changes). A conflict in the targets or the English prompt, or a missing declaration, stops the plan before execution. The report records `plan.blocked`, keeps the current image, and requests review. This text check cannot detect every possible paraphrase.
+
+### Planner checks and recovery
+
+Each round restricts Gemini's JSON schema to the allowed operators and mask labels. When the VLM requests a correction and approves available masks, with no user request or confirmed hand distortion, the planner can only restore those masks in that round. A missing hand detection alone never authorizes a hand edit.
+
+In this case, if there are no protected accessories and the plan proposes a generative edit, a repeated step or invalid mask labels, the manager discards the proposal and applies only the approved original masks. The report records `plan.recovery.reason`. S1 runs again and the next VLM review checks the placement of the items in `signals.verify_restored`. If the budget runs out first, the result needs human review.
+
+For rejected plans, check `error.reason` and the zero-based `error.step_index` when present. For example, `unconfirmed_hand_edit` means the planner proposed editing a hand without VLM confirmation. Request failures and malformed JSON never trigger mask recovery.
 
 Only `image_edit` and `hand_edit` use Qwen. If execution fails, check the failed iteration's `error.operator` and `error.reason`. For a missing interpreter, check the edit virtual environment and `HAND_ENV_PYTHON`. A local `HAND_EDIT_MODEL` directory must contain `model_index.json` and the checkpoint files. Run `bash scripts/run.sh scripts/check_gpu.py edit` with the same environment settings as the app to check imports and CUDA.
 

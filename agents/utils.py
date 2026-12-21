@@ -29,7 +29,7 @@ class Gemini:
         self.models = {"vlm": vlm, "llm": llm}
         self.calls = {"vlm": 0, "llm": 0}
 
-    def ask(self, role, instruction, data, images=()):
+    def ask(self, role, instruction, data, images=(), *, response_json_schema=None):
         key = load_key()
         from google import genai
         from google.genai import types
@@ -39,7 +39,10 @@ class Gemini:
         ]
         contents.append(json.dumps(data, ensure_ascii=False))
         config = types.GenerateContentConfig(
-            system_instruction=instruction, temperature=0.1, response_mime_type="application/json"
+            system_instruction=instruction,
+            temperature=0.1,
+            response_mime_type="application/json",
+            response_json_schema=response_json_schema,
         )
         # Account for each attempt ourselves, including failed requests.
         options = types.HttpOptions(

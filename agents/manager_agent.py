@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .base import BaseAgent
 from .execution_agents import ExecutionFailure
+from .planning_agent import PlanValidationError
 from .signals import reasons
 from .utils import MissingKey
 
@@ -17,6 +18,7 @@ REASONS = {
     "hand": "possible hand defect",
     "accessory": "uncertain accessory detection",
     "intent": "unverified edit request",
+    "recovery": "verify the mask applied after a rejected plan",
     "always": "Always use S2 mode",
 }
 
@@ -43,6 +45,7 @@ class ManagerAgent(BaseAgent):
         history, events = [], []
         rounds = 0
         protected = set()
+        verify_restored = []
         review = False
 
         def log(system, message, since):
@@ -74,6 +77,8 @@ class ManagerAgent(BaseAgent):
             signals.update(
                 initial=rounds == 0, delta=selection["delta"], intent_pending=bool(intent)
             )
+            if verify_restored:
+                signals["verify_restored"] = verify_restored
             flags = reasons(signals, thresholds)
             if rounds == 0 and mode == "always":
                 flags.append("always")
@@ -150,6 +155,7 @@ class ManagerAgent(BaseAgent):
                 execution = self.executor.run(plan, current, paths, rounds)
                 row["execution"] = execution
                 current = execution["current_image"]
+                verify_restored = plan["steps"][0]["labels"] if plan.get("recovery") else []
                 log("S2", "Applied · " + ", ".join(s["operator"] for s in plan["steps"]), t)
                 # A planned edit is not proof of intent satisfaction. Re-check on the new image.
             except Exception as exc:  # noqa: BLE001 - isolate provider errors from the demo
@@ -164,6 +170,12 @@ class ManagerAgent(BaseAgent):
                 if isinstance(exc, ExecutionFailure):
                     row["error"].update(operator=exc.operator, reason=exc.reason)
                     msg = f"Execution · {exc}"
+                elif isinstance(exc, PlanValidationError):
+                    row["error"].update(exc.details)
+                    msg = f"Planner · {exc}"
+                elif stage == "Planner" and isinstance(exc, ValueError):
+                    row["error"]["reason"] = "planner_request_failed"
+                    msg = "Planner · model request failed before plan validation"
                 log("S2", msg + " · kept the previous image · review required", t)
                 break
 

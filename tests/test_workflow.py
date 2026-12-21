@@ -30,11 +30,16 @@ class Responses:
         self.calls = {"vlm": 0, "llm": 0}
         self.answers = iter(answers)
         self.inputs = []
+        self.schemas = []
 
-    def ask(self, role, prompt, data, images=()):
+    def ask(self, role, prompt, data, images=(), *, response_json_schema=None):
         self.inputs.append((role, data, images))
+        self.schemas.append(response_json_schema)
         self.calls[role] += 1
-        return next(self.answers)
+        answer = next(self.answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
 class Workflow(unittest.TestCase):
@@ -149,6 +154,10 @@ class Workflow(unittest.TestCase):
         r = self.workflow()
         self.assertEqual(r["status"], "s2_error")
         self.assertNotIn("execution", r["iterations"][0])
+        error = r["iterations"][0]["error"]
+        self.assertEqual(error["reason"], "unconfirmed_hand_edit")
+        self.assertEqual(error["step_index"], 0)
+        self.assertIn("did not confirm hand distortion", r["timeline"][-1]["message"])
 
     def test_s1_only_and_zero_budget(self):
         for mode, budget in [("s1", 2), ("adaptive", 0), ("always", 0)]:
@@ -267,9 +276,91 @@ class Workflow(unittest.TestCase):
         self.assertEqual(r["status"], "accepted")
         self.assertEqual(len(r["iterations"]), 2)
         self.assertEqual(r["s2_rounds"], 1)
+        self.assertEqual(r["api_calls"], {"vlm": 1, "llm": 1})
+        self.assertNotIn("recovery", r["iterations"][0]["plan"])
         with Image.open(r["final_image"]) as final:
             self.assertEqual(final.getpixel((15, 15)), (255, 255, 255))
             self.assertEqual(final.getpixel((0, 0)), (0, 0, 0))
+
+    def test_missing_hand_and_watch_recover_only_the_approved_mask(self):
+        self.missing = self.visible_hand = True
+        Image.new("RGB", (50, 50), "black").save(self.candidate)
+        watch = {"operator": "accessory_restore", "labels": ["watch"]}
+        self.api = Responses(
+            assessment(True, False, restore=["watch"], analysis="Gesture changed. Watch missing."),
+            {"steps": [watch, {"operator": "hand_edit", "prompt": "private details"}]},
+            assessment(),
+            {"steps": []},
+        )
+        with patch("agents.execution_agents.edit_image") as edit:
+            result = self.workflow(budget=2)
+        edit.assert_not_called()
+        first, second = result["iterations"]
+        self.assertEqual(first["signals"]["hand"]["max_q"], 1)
+        self.assertEqual(first["signals"]["accessories"]["context_changed"], ["watch"])
+        self.assertEqual(self.api.inputs[1][1]["allowed_operators"], ["accessory_restore"])
+        fields = self.api.schemas[1]["properties"]["steps"]["items"]["properties"]
+        self.assertEqual(fields["operator"]["enum"], ["accessory_restore"])
+        self.assertEqual(fields["labels"]["items"]["enum"], ["watch"])
+        self.assertEqual(first["plan"]["steps"], [watch])
+        self.assertEqual(
+            first["plan"]["recovery"], {"reason": "unconfirmed_hand_edit", "step_index": 1}
+        )
+        self.assertNotIn("private details", json.dumps(result))
+        self.assertIn("hand", second["reasons"])
+        self.assertIn("recovery", second["reasons"])
+        self.assertEqual(self.api.inputs[2][1]["signals"]["verify_restored"], ["watch"])
+        self.assertEqual(self.api.inputs[2][2][-1], first["execution"]["current_image"])
+        self.assertEqual(result["api_calls"], {"vlm": 2, "llm": 2})
+        self.assertEqual(result["status"], "confirmed")
+        with Image.open(result["final_image"]) as final:
+            self.assertEqual(final.getpixel((15, 15)), (255, 255, 255))
+            self.assertEqual(final.getpixel((0, 0)), (0, 0, 0))
+
+    def test_recovered_mask_requires_verification_even_with_clean_local_checks(self):
+        self.missing = True
+        Image.new("RGB", (50, 50), "black").save(self.candidate)
+        watch = {"operator": "accessory_restore", "labels": ["watch"]}
+        for steps, reason in [
+            ([{"operator": "accessory_restore", "labels": ["wrist watch"]}], "unapproved_mask"),
+            ([watch, watch], "repeated_operator"),
+            ([{"operator": "image_edit", "prompt": "Redraw a watch"}], "mask_required"),
+        ]:
+            with self.subTest(reason=reason), patch("agents.execution_agents.edit_image") as edit:
+                self.api = Responses(assessment(True, restore=["watch"]), {"steps": steps})
+                result = self.workflow(budget=1)
+                edit.assert_not_called()
+                first, second = result["iterations"]
+                self.assertEqual(first["plan"]["steps"], [watch])
+                self.assertEqual(first["plan"]["recovery"]["reason"], reason)
+                self.assertEqual(second["reasons"], ["recovery"])
+                self.assertTrue(result["needs_review"])
+                self.assertEqual(result["status"], "budget_exhausted")
+                self.assertEqual(result["api_calls"], {"vlm": 1, "llm": 1})
+
+    def test_no_mask_recovery_on_unsafe_or_failed_request(self):
+        self.missing = True
+        Image.new("RGB", (50, 50), "black").save(self.candidate)
+        hand = {"steps": [{"operator": "hand_edit", "prompt": "private details"}]}
+        for answer, intent, covered, reason in [
+            (hand, "Keep the wrists unchanged", [], "unconfirmed_hand_edit"),
+            (hand, "", ["watch"], "unconfirmed_hand_edit"),
+            ({"steps": [{"operator": "private details"}]}, "", [], "invalid_operator"),
+            ({"steps": None}, "", [], "invalid_plan"),
+            (json.JSONDecodeError("private details", "", 0), "", [], "invalid_json"),
+            (ValueError("private details"), "", [], "planner_request_failed"),
+        ]:
+            with self.subTest(reason=reason, intent=intent):
+                self.api = Responses(assessment(True, restore=["watch"], occluded=covered), answer)
+                result = self.workflow(intent=intent)
+                row = result["iterations"][0]
+                self.assertEqual(row["error"]["reason"], reason)
+                self.assertNotIn("execution", row)
+                self.assertNotIn("private details", json.dumps(result))
+                self.assertTrue(result["needs_review"])
+                self.assertEqual(
+                    Path(result["final_image"]).read_bytes(), Path(result["s1_image"]).read_bytes()
+                )
 
     def test_intent_is_propagated_and_must_be_verified(self):
         intent = "add a handbag and leave the left hand unchanged"

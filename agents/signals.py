@@ -172,4 +172,6 @@ def reasons(signals, thresholds):
         flags.append("accessory")
     if signals["intent_pending"]:
         flags.append("intent")
+    if signals.get("verify_restored"):
+        flags.append("recovery")
     return flags
