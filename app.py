@@ -330,8 +330,8 @@ def run_integrated_workflow(
     )
 
 
-def compare_klein(cache, prompt, seed):
-    """Compare the two Klein modes locally on the last selected try-on."""
+def compare_klein(cache, prompt, seed, include_masked=False):
+    """Compare Klein variants locally on the last selected try-on."""
     import gradio as gr
 
     from scripts.klein_trial import klein_models, trial
@@ -342,21 +342,28 @@ def compare_klein(cache, prompt, seed):
     if not all((session / name).is_file() for name in ("selected_best.png", "person_input.png")):
         raise gr.Error("The saved try-on or original photo is missing. Run CRAFTO-DS again.")
     if not prompt or not prompt.strip():
-        raise gr.Error("Enter an edit prompt for both versions of Klein.")
+        raise gr.Error("Enter a shared edit prompt for Klein.")
     model = klein_directory()
     if not (model / "model_index.json").is_file():
         raise gr.Error("Install Klein with scripts/klein.sh or check KLEIN_MODEL_DIR.")
     try:
         folder = trial(
             session,
-            klein_models(model, None, with_reference=True),
+            klein_models(model, None, with_reference=True, masked=include_masked),
             prompt.strip(),
             int(seed),
             os.getenv("CRAFTO_DEVICE", "cuda"),
             standalone=False,
         )
     except (OSError, ValueError, RuntimeError) as exc:
-        raise gr.Error("Klein comparison failed. Check the Klein worker and GPU logs.") from exc
+        raise gr.Error(
+            "Check the Klein worker and GPU logs. Masked mode also needs Pose and YOLOE."
+        ) from exc
+    if include_masked:
+        metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
+        masked = metrics["results"]["klein_masked_ref"]
+        if masked.get("status") == "skipped":
+            gr.Warning("Masked reference skipped. " + masked["reason"])
     return str(folder / "comparison.png")
 
 
@@ -391,8 +398,8 @@ def build_ui():
                     value="qwen",
                     label="S2 image editor",
                     info=(
-                        "Klein + original photo uses the person photo as a second input. "
-                        "Mask restoration bypasses all editors."
+                        "Masked reference isolates hands, forearms and accessories, "
+                        "then blends only those regions. Use another editor for global changes."
                     ),
                 )
                 intent = gr.Textbox(
@@ -456,11 +463,14 @@ def build_ui():
                 trace = gr.HTML()
                 with gr.Accordion("JSON report", open=False):
                     report = gr.Textbox(lines=16, interactive=False, show_label=False)
-                with gr.Accordion("Compare Klein 4B with and without a reference", open=False):
+                with gr.Accordion("Compare Klein 4B reference modes", open=False):
                     gr.Markdown(
-                        "Runs two local edits on the last selected try-on, before mask restoration. "
-                        "Both use the same prompt and seed. Only the second sees the original "
-                        "person photo. No new try-on or Gemini calls."
+                        "Compare no reference, the full original photo and optionally a masked "
+                        "reference. All use the last selected try-on before mask restoration, "
+                        "with the same prompt and seed. No new try-on or Gemini calls."
+                    )
+                    include_masked = gr.Checkbox(
+                        label="Include masked reference and local blending", value=True
                     )
                     comparison_prompt = gr.Textbox(
                         label="Shared edit prompt",
@@ -472,9 +482,9 @@ def build_ui():
                         lines=3,
                     )
                     comparison_seed = gr.Slider(0, 2147483647, 555, step=1, label="Edit seed")
-                    compare = gr.Button("Compare both Klein versions")
+                    compare = gr.Button("Compare Klein versions")
                     comparison = gr.Image(
-                        label="Original · Before · Klein · Klein + original photo",
+                        label="Original · Before · Klein results",
                         format="png",
                         interactive=False,
                     )
@@ -502,7 +512,7 @@ def build_ui():
         )
         compare.click(
             compare_klein,
-            inputs=[cache, comparison_prompt, comparison_seed],
+            inputs=[cache, comparison_prompt, comparison_seed, include_masked],
             outputs=comparison,
             concurrency_limit=1,
             concurrency_id="tryon",

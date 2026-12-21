@@ -8,12 +8,16 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from PIL import Image, ImageDraw
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agents.execution_agents import EDIT_STEPS, EDIT_WORKERS
+from agents.masked_reference import MaskedEdit, MaskUnavailable
+from agents.perception_agents import LocalVision
+from agents.signals import DEFAULT_THRESHOLDS
 from agents.workers import call, close_workers, interpreter
 from baselines import _ONE_STEP
 
@@ -75,13 +79,24 @@ def preview(images, output):
     canvas.save(output)
 
 
-def klein_models(model, revision, *, with_reference=False):
+def klein_models(model, revision, *, with_reference=False, masked=False):
     title = "FLUX.2 Klein 4B" if revision else "Klein (local)"
+    with_reference = with_reference or masked
     baseline = title + " (no reference)" if with_reference else title
     models = [("klein", model, EDIT_STEPS["klein"], baseline, revision)]
     if with_reference:
         models.append(
             ("klein_ref", model, EDIT_STEPS["klein_ref"], title + " + original photo", revision)
+        )
+    if masked:
+        models.append(
+            (
+                "klein_masked_ref",
+                model,
+                EDIT_STEPS["klein_masked_ref"],
+                title + " + masked reference",
+                revision,
+            )
         )
     return models
 
@@ -89,7 +104,7 @@ def klein_models(model, revision, *, with_reference=False):
 def trial(session, models, prompt, seed, device, *, standalone=True):
     source = session / "selected_best.png"
     original = session / "person_input.png"
-    with_reference = any(key == "klein_ref" for key, *_ in models)
+    with_reference = any(key in ("klein_ref", "klein_masked_ref") for key, *_ in models)
     if with_reference and not original.is_file():
         raise ValueError("The reference comparison requires person_input.png in the session.")
     images = [("Before", source)]
@@ -100,20 +115,35 @@ def trial(session, models, prompt, seed, device, *, standalone=True):
     print(f"Output directory: {folder}", flush=True)
     report = {"input": str(source), "prompt": prompt, "seed": seed, "device": device, "results": {}}
     for key, model, steps, title, revision in models:
+        output = folder / f"{key}.png"
         job = {
             "input_path": str(source),
-            "output_path": str(folder / f"{key}.png"),
+            "output_path": str(output),
             "prompt": prompt,
             "steps": steps,
             "seed": seed,
             "measure": True,
         }
-        if key == "klein_ref":
-            job["reference_path"] = str(original)
         kind = EDIT_WORKERS.get(key, key)
         start = time.perf_counter()
+        masked = None
         try:
+            if key == "klein_ref":
+                job["reference_path"] = str(original)
+            elif key == "klein_masked_ref":
+                # Write all perception artifacts in this trial, never in the original session.
+                paths = SimpleNamespace(person=str(original), session_dir=str(folder))
+                vision = LocalVision(paths, DEFAULT_THRESHOLDS)
+                masked = MaskedEdit(vision, str(source), output)
+                job.update(reference_path=str(masked.reference), output_path=str(masked.raw))
             result = call(kind, job, model=str(model), device=device)
+            if masked:
+                result.update(output_image=masked.finish(), masking=masked.details)
+        except MaskUnavailable as exc:
+            report["results"][key] = {"status": "skipped", "reason": str(exc)}
+            (folder / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            print(f"{title} skipped: {exc}", file=sys.stderr)
+            continue
         finally:
             # In Gradio, respect the app's worker pool and CRAFTO_LOW_VRAM setting.
             if standalone:
@@ -151,12 +181,23 @@ def main():
         action="store_true",
         help="Also run Klein using the original person_input.png as a second image.",
     )
+    parser.add_argument(
+        "--masked-ref",
+        action="store_true",
+        help="Compare all three Klein modes, including a local hand/accessory reference and composite.",
+    )
     parser.add_argument("--qwen", action="store_true", help="Also run the installed Qwen editor.")
     args = parser.parse_args()
     if not (args.session / "selected_best.png").is_file() or not args.prompt.strip():
         parser.error("Provide a valid session and a nonempty edit prompt.")
-    if args.ref and not (args.session / "person_input.png").is_file():
-        parser.error("--ref requires person_input.png in the session.")
+    if (args.ref or args.masked_ref) and not (args.session / "person_input.png").is_file():
+        parser.error("--ref or --masked-ref requires person_input.png in the session.")
+    if args.masked_ref:
+        for worker in ("pose", "yolo"):
+            if not shutil.which(interpreter(worker)):
+                parser.error(
+                    f"--masked-ref requires the {worker} worker. Run scripts/setup.sh cpu."
+                )
     import torch
 
     device = os.getenv("CRAFTO_DEVICE", "cuda")
@@ -167,7 +208,7 @@ def main():
     elif device != "cpu" or not os.getenv("KLEIN_MODEL_DIR"):
         parser.error("Use cuda, or cpu with a local KLEIN_MODEL_DIR for offline tests.")
     model, revision = checkpoint(args.data)
-    models = klein_models(model, revision, with_reference=args.ref)
+    models = klein_models(model, revision, with_reference=args.ref, masked=args.masked_ref)
     if args.qwen:
         qwen = Path(os.getenv("HAND_EDIT_MODEL", args.data / "qwen"))
         if not (qwen / "model_index.json").is_file() or not os.access(interpreter("edit"), os.X_OK):

@@ -4,11 +4,14 @@ import os
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agents.perception_agents import landmarks
+from agents.masked_reference import MaskedEdit
+from agents.perception_agents import LocalVision, landmarks
+from agents.signals import DEFAULT_THRESHOLDS
 from agents.workers import close_workers
 from app import run_workflow
 
@@ -64,6 +67,18 @@ def main():
         )
         with Image.open(repaired["final_output"]) as image:
             assert image.tobytes() == Image.open(session / "person_input.png").tobytes()
+
+        # Run real mask extraction on the thumbs-up fixture without loading Klein.
+        paths = SimpleNamespace(session_dir=tmp, person="person/2.png")
+        vision = LocalVision(paths, DEFAULT_THRESHOLDS)
+        masked = MaskedEdit(vision, paths.person, Path(tmp) / "local.png")
+        assert masked.mask.size == (567, 753)
+        assert masked.mask.getpixel((322, 500)) == 255  # thumb
+        assert masked.mask.getpixel((240, 520)) == 0  # printed shirt
+        assert masked.mask.getpixel((260, 215)) == 0  # face
+        if not os.getenv("ACCESSORY_MODEL_PATH"):
+            assert "watch" in masked.details["accessories"]
+        print("Masked reference isolated the thumbs-up", masked.details["accessories"])
 
 
 if __name__ == "__main__":

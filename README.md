@@ -159,12 +159,12 @@ The budget K limits S2 rounds, including failed attempts. Each round can include
 
 The [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) comparison runs locally on the selected try-on before mask restoration. It skips VTON generation and Gemini, leaving the original session unchanged.
 
-**In Gradio**, run CRAFTO-DS once (S1 only is sufficient), then open **Compare Klein 4B with and without a reference** below the JSON report. Set the shared prompt and seed and click **Compare both Klein versions**. The comparison uses the saved inputs from that run, even if you change the uploads afterward. Install the Klein checkpoint first using the command below.
+**In Gradio**, run CRAFTO-DS once (S1 only is sufficient), then open **Compare Klein 4B reference modes** below the JSON report. Leave **Include masked reference and local blending** checked for all three variants, or uncheck it for the original two. Set the shared prompt and seed and click **Compare Klein versions**. The comparison uses the saved inputs from that run, even if you change the uploads afterward. Install the Klein checkpoint first using the command below.
 
 **In the terminal**, pass the saved session directory, which contains `selected_best.png` and `person_input.png`:
 
 ```bash
-bash scripts/klein.sh /path/to/outputs/tryon_ID --ref --seed 555 \
+bash scripts/klein.sh /path/to/outputs/tryon_ID --masked-ref --seed 555 \
   --prompt "Edit the first image. Restore the thumbs-up gesture and wristwatch using the original photo if available. Keep the try-on outfit, face and background unchanged."
 ```
 
@@ -173,19 +173,26 @@ bash scripts/klein.sh /path/to/outputs/tryon_ID --ref --seed 555 \
 | No flags | Klein on the try-on alone (original behavior) |
 | `--ref` | Klein alone, then Klein with the original person as a second image |
 | `--qwen` | Klein alone, then Qwen alone |
-| `--ref --qwen` | Both Klein variants, then Qwen alone |
+| `--ref --qwen` | Klein alone, Klein with the original photo, then Qwen |
+| `--masked-ref` | Klein alone, Klein with the original photo, then Klein with a masked reference and local blending |
+| `--masked-ref --qwen` | All three Klein variants, then Qwen |
 
-Both Klein variants use the same checkpoint, seed, prompt and four steps. Only `klein_ref` receives `[selected_best.png, person_input.png]`. The first image determines output dimensions. The reference guides generation and can also influence the outfit. Check for changes outside the requested edit. The second image may increase GPU memory use.
+All Klein variants use the same checkpoint, seed, prompt and four steps. A second image may increase GPU memory use. Full-reference mode sends the whole person photo, including the previous clothing.
+
+**Masked reference** uses the existing Pose and YOLOE workers from `scripts/setup.sh cpu`. MediaPipe finger, wrist and elbow landmarks guide a local GrabCut segmentation. High-confidence YOLOE accessory masks are included. Other pixels in the reference are neutral gray. To accommodate small shifts, the final mask also includes nearby hand pixels detected in the try-on and the raw edit. Its edges are feathered. Outside the saved edit mask, the final image uses the exact try-on pixels. Inspect the masks for long sleeves, poorly detected hands or large pose changes. A shifted limb can be clipped.
+
+The comparison uses all detected hand regions and high-confidence accessories. It skips the masked variant and records a reason if no usable region is found. For custom installations set `CRAFTO_MODEL_DIR` to the YOLOE weights directory and `POSE_ENV_PYTHON` and `YOLO_ENV_PYTHON` to the corresponding interpreters.
 
 The launcher installs a separate `klein` environment on first use. It recognizes a sibling `compact/venvs` server installation and reuses the uv cache there. By default it uses Torch 2.8.0 with CUDA 12.8 and requires a BF16-capable GPU. The checkpoint goes in `klein-4b/` beside `outputs/`. Check your actual storage quota if the volume reports shared space. Set `CRAFTO_DATA` to change the model storage root or `KLEIN_MODEL_DIR` to use an existing local Diffusers directory without a download.
 
 Each comparison writes new files in `outputs/klein_*/`:
 
 - `klein.png` is the original single-image edit. `klein_ref.png` is the reference edit when requested. Qwen produces `edit.png` if requested and installed.
+- `klein_masked_ref.png` is the blended result. The same prefix with `_reference.png`, `_reference_mask.png`, `_raw.png` and `_edit_mask.png` saves the second input, reference mask, unblended generation and final alpha mask. Compare the raw variants to isolate the effect of the reference, then compare raw and blended results to judge compositing.
 - `comparison.png` shows the original photo when available, the selected try-on and each completed edit. Earlier results remain available if a later edit fails.
-- `metrics.json` records the shared prompt and seed, each output size and the reference path for the reference trial. Compare `edit_seconds` (image I/O and inference) and `peak_allocated_mib` (peak PyTorch allocation). CLI `total_seconds` includes worker startup and shutdown. Gradio may reuse the worker when low-VRAM mode is off.
+- `metrics.json` records the shared prompt and seed, each output size and the reference path for the reference trial. Compare `edit_seconds` (image I/O and inference) and `peak_allocated_mib` (peak PyTorch allocation). CLI `total_seconds` includes worker startup, shutdown and any masking work. Gradio may reuse the worker when low-VRAM mode is off.
 
-**For live S2**, choose **FLUX.2 Klein 4B** or **FLUX.2 Klein 4B + original photo** under **S2 image editor**. Qwen remains the default. Switching editors reuses the candidate pair. In reference mode, S2 passes the current edit first and the original person second, and adds image roles to the planned prompt. Mask-only operations bypass both editors. See `models.editor` and `execution.execution_log` in the report. Use the separate comparison above for a fixed prompt because the live planner can choose different steps.
+**For live S2**, choose **FLUX.2 Klein 4B**, **FLUX.2 Klein 4B + original photo** or **FLUX.2 Klein 4B + masked reference** under **S2 image editor**. Qwen remains the default. In reference modes, the current edit goes first and the reference second. Masked mode limits edits to hands, forearms and targeted accessories and excludes masks for protected items. Unsupported edits or missing regions keep the previous image for review. Direct accessory restoration bypasses the image editor. Check `models.editor` and `execution.execution_log` in the report. Use the separate comparison for a fixed prompt because the live planner may choose different steps.
 
 ## Experiments with shared candidates
 

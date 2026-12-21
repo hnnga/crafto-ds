@@ -3,8 +3,9 @@
 set -euo pipefail
 umask 077
 if [[ $# -lt 1 || "$1" == --help ]]; then
-    echo 'Usage: bash scripts/klein.sh /path/to/outputs/tryon_ID [--prompt TEXT] [--seed N] [--ref] [--qwen]'
+    echo 'Usage: bash scripts/klein.sh /path/to/outputs/tryon_ID [--prompt TEXT] [--seed N] [--ref] [--masked-ref] [--qwen]'
     echo '  --ref   Compare Klein without and with person_input.png as a reference.'
+    echo '  --masked-ref  Compare Klein without, with full and with masked reference.'
     echo '  --qwen  Include the original Qwen editor in the comparison.'
     exit 0
 fi
@@ -27,6 +28,11 @@ if [[ -x "$root/compact/venvs/deco/bin/python" && -z "${CRAFTO_ENVS:-}" ]]; then
     export TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/cache"
 fi
 export CRAFTO_ENVS="${CRAFTO_ENVS:-$PWD/.venvs}"
+export MPLCONFIGDIR="${MPLCONFIGDIR:-$CRAFTO_ENVS/mpl}"
+export YOLO_CONFIG_DIR="${YOLO_CONFIG_DIR:-$CRAFTO_ENVS/yolo-config}"
+if [[ -f "$data/models/yoloe-26l-seg.pt" ]]; then
+    export CRAFTO_MODEL_DIR="${CRAFTO_MODEL_DIR:-$data/models}"
+fi
 export HF_HUB_CACHE="$data/hf/hub" HF_XET_CACHE="$data/hf/xet" HF_ASSETS_CACHE="$data/hf/assets"
 export HF_HUB_DISABLE_XET=1 HF_HUB_DOWNLOAD_TIMEOUT=180 CRAFTO_LOW_VRAM=1
 export CRAFTO_WORKER_TIMEOUT="${CRAFTO_WORKER_TIMEOUT:-3600}"

@@ -64,6 +64,76 @@ def _hand_landmarker(mp):
     return detect
 
 
+def _hand_mask(bgr, body, visibility):
+    """Refine MediaPipe finger, palm and forearm strokes to local image boundaries."""
+    import cv2
+    import numpy as np
+
+    # Limit graph-cut memory on large source photos, keeping native coordinates on disk.
+    original_size = bgr.shape[1::-1]
+    factor = min(1, 1280 / max(original_size))
+    if factor < 1:
+        bgr = cv2.resize(bgr, None, fx=factor, fy=factor, interpolation=cv2.INTER_AREA)
+    h, w = bgr.shape[:2]
+    mask = np.zeros((h, w), np.uint8)
+    pose = body.get("pose")
+    arms = []
+    if pose and len(pose) == 33:
+        for i in (15, 16):
+            pair = np.asarray([pose[i], pose[i - 2]])
+            if np.isfinite(pair).all() and pair[:, 2].min() >= visibility:
+                arms.append(pair[:, :2] * (w, h))
+
+    for hand in body["hands"]:
+        if (hand.get("presence") or 0) < 0.5 or len(hand["points"]) != 21:
+            continue
+        # Hands gives pixel coordinates, Pose gives normalized coordinates.
+        p = np.asarray(hand["points"])[:, :2] * factor
+        if not np.isfinite(p).all() or not (0 <= p[0, 0] < w and 0 <= p[0, 1] < h):
+            continue
+        scale = np.linalg.norm(p[0] - p[9])
+        if not 4 <= scale <= 0.32 * min(w, h):
+            continue
+        wrist = p[0]
+        nearest = min(arms, key=lambda a: np.linalg.norm(wrist - a[0]), default=None)
+        elbow = None
+        if (
+            nearest is not None
+            and np.linalg.norm(nearest[0] - wrist) < scale
+            and np.linalg.norm(nearest[1] - wrist) < min(6 * scale, 0.65 * max(w, h))
+        ):
+            elbow = tuple(np.rint(nearest[1]).astype(int))
+
+        p = np.rint(p).astype(np.int32)
+        marks = np.full_like(mask, cv2.GC_BGD)
+        palm = cv2.convexHull(p[[0, 1, 5, 9, 13, 17]])
+        cv2.fillConvexPoly(marks, palm, cv2.GC_FGD)
+        # The outer strokes bound the search. Thin inner strokes seed GrabCut.
+        for radius, value in ((0.31, cv2.GC_PR_FGD), (0.055, cv2.GC_FGD)):
+            for i in (1, 5, 9, 13, 17):
+                chain = p[[0, i, i + 1, i + 2, i + 3]]
+                cv2.polylines(marks, [chain], False, value, max(1, round(2 * scale * radius)))
+            if elbow is not None:
+                thickness = 1.4 if value == cv2.GC_PR_FGD else 0.2
+                cv2.line(marks, tuple(p[0]), elbow, value, max(1, round(scale * thickness)))
+
+        x, y, width, height = cv2.boundingRect(marks)
+        if not width or not height:
+            continue
+        region = np.s_[max(y - 8, 0) : y + height + 8, max(x - 8, 0) : x + width + 8]
+        roi = marks[region].copy()
+        if (roi == cv2.GC_BGD).sum() < 5 or (roi == cv2.GC_FGD).sum() < 5:
+            continue
+        cv2.setRNGSeed(0)
+        cv2.grabCut(bgr[region], roi, None, None, None, 3, cv2.GC_INIT_WITH_MASK)
+        # Reject isolated patches of similar colour on the shirt or background.
+        _, components = cv2.connectedComponents(roi & 1)
+        keep = np.unique(components[roi == cv2.GC_FGD])
+        mask[region][np.isin(components, keep)] = 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return cv2.resize(mask, original_size, interpolation=cv2.INTER_NEAREST)
+
+
 def pose_worker():
     import cv2
     import mediapipe as mp
@@ -71,16 +141,20 @@ def pose_worker():
     pose = mp.solutions.pose.Pose(static_image_mode=True)
     hands = _hand_landmarker(mp)
 
-    def infer(image_path):
+    def infer(image_path, hand_mask_path=None, visibility=0.5, body=None):
         bgr = cv2.imread(image_path)
         if bgr is None:
             raise ValueError(f"Could not read the image at {image_path}.")
-        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        body = pose.process(rgb).pose_landmarks
-        return {
-            "pose": [[p.x, p.y, p.visibility] for p in body.landmark] if body else None,
-            "hands": hands(rgb),
-        }
+        if body is None:
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            points = pose.process(rgb).pose_landmarks
+            body = {
+                "pose": [[p.x, p.y, p.visibility] for p in points.landmark] if points else None,
+                "hands": hands(rgb),
+            }
+        if hand_mask_path and not cv2.imwrite(hand_mask_path, _hand_mask(bgr, body, visibility)):
+            raise OSError("Could not save the hand mask.")
+        return body
 
     return infer
 

@@ -70,11 +70,30 @@ class LocalVision:
         ).resolve()
         self._landmarks = {}
         self._detections = {}
+        self._hand_masks = {}
 
     def body(self, path):
         if path not in self._landmarks:
             self._landmarks[path] = landmarks(path)
         return self._landmarks[path]
+
+    def hand_mask(self, path):
+        """Use the isolated Pose environment and reuse any S1 landmarks."""
+        if path not in self._hand_masks:
+            mask = Path(self.paths.session_dir) / "masks" / Path(path).stem / "hands.png"
+            mask.parent.mkdir(parents=True, exist_ok=True)
+            self._landmarks[path] = call(
+                "pose",
+                {
+                    "image_path": str(Path(path).resolve()),
+                    "hand_mask_path": str(mask),
+                    "visibility": self.thresholds.visibility,
+                    "body": self._landmarks.get(path),
+                },
+            )
+            self._hand_masks[path] = mask
+        with Image.open(self._hand_masks[path]) as image:
+            return image.convert("L")
 
     def pose_score(self, path):
         return compute_pose_similarity(

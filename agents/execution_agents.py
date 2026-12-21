@@ -1,17 +1,21 @@
 import os
+import re
 import shutil
 from pathlib import Path
 
 from .base import BaseAgent
+from .masked_reference import MaskedEdit, MaskUnavailable
+from .planning_agent import _accessory_classes
 from .workers import call, interpreter
 
 EDITORS = {
     "qwen": "Qwen Image Edit",
     "klein": "FLUX.2 Klein 4B",
     "klein_ref": "FLUX.2 Klein 4B + original photo",
+    "klein_masked_ref": "FLUX.2 Klein 4B + masked reference",
 }
-EDIT_STEPS = {"qwen": 10, "klein": 4, "klein_ref": 4}
-EDIT_WORKERS = {"qwen": "edit", "klein": "klein", "klein_ref": "klein"}
+EDIT_STEPS = {name: 10 if name == "qwen" else 4 for name in EDITORS}
+EDIT_WORKERS = {name: "edit" if name == "qwen" else "klein" for name in EDITORS}
 
 
 def klein_directory():
@@ -31,6 +35,9 @@ class ExecutionFailure(RuntimeError):
         if operator == "accessory_restore":
             self.reason = "mask_restore_failed"
             hint = "Check the accessory mask and whether the accessory is still missing."
+        elif isinstance(cause, MaskUnavailable):
+            self.reason = "masked_reference_unavailable"
+            hint = str(cause)
         elif isinstance(cause, TimeoutError):
             self.reason = "edit_timeout"
             hint = f"The {label} worker timed out. Check model loading and CRAFTO_WORKER_TIMEOUT."
@@ -74,7 +81,7 @@ def edit_image(
         "steps": EDIT_STEPS[editor] if steps is None else steps,
         "seed": seed,
     }
-    if editor == "klein_ref":
+    if editor in ("klein_ref", "klein_masked_ref"):
         if not reference_path or not Path(reference_path).is_file():
             raise _MissingReference("Klein with a reference requires the original person photo.")
         job["reference_path"] = str(reference_path)
@@ -99,7 +106,7 @@ class ExecutionAgent(BaseAgent):
         self.vision = vision
         self.editor = editor
 
-    def run(self, plan, current_image, paths, iteration):
+    def run(self, plan, current_image, paths, iteration, *, protected=()):
         log = []
         for i, step in enumerate(plan["steps"]):
             out = Path(paths.session_dir) / f"s2_{iteration}_{i}.png"
@@ -110,7 +117,34 @@ class ExecutionAgent(BaseAgent):
                 else:
                     prompt = step["prompt"]
                     options = {}
-                    if self.editor == "klein_ref":
+                    masked = None
+                    if self.editor == "klein_masked_ref":
+                        targets = set(step.get("accessory_targets", _accessory_classes(prompt)))
+                        hands = step["operator"] == "hand_edit" or re.search(
+                            r"\b(hands?|fingers?|thumbs?|wrists?|forearms?|arms?|gestures?)\b",
+                            prompt,
+                            re.IGNORECASE,
+                        )
+                        if not hands and not targets:
+                            raise MaskUnavailable(
+                                "Masked Klein supports hand and accessory edits only."
+                            )
+                        masked = MaskedEdit(
+                            self.vision,
+                            current_image,
+                            out,
+                            protected=protected,
+                            targets=targets,
+                            hands=bool(hands),
+                        )
+                        options["reference_path"] = str(masked.reference)
+                        prompt = (
+                            "Edit image 1 only. Use the isolated details in image 2 as a "
+                            "reference. Ignore its gray background. Keep the outfit, print "
+                            "and waistband of image 1 unchanged. " + prompt
+                        )
+                        entry.update(reference=masked.reference.name, prompt=prompt)
+                    elif self.editor == "klein_ref":
                         options["reference_path"] = paths.person
                         prompt = (
                             "Edit image 1. Use image 2 only as a reference for the requested "
@@ -118,9 +152,17 @@ class ExecutionAgent(BaseAgent):
                             "from image 2. " + prompt
                         )
                         entry.update(reference="person_input.png", prompt=prompt)
-                    current_image = edit_image(
-                        current_image, out, prompt, self.device, editor=self.editor, **options
+                    result = edit_image(
+                        current_image,
+                        masked.raw if masked else out,
+                        prompt,
+                        self.device,
+                        editor=self.editor,
+                        **options,
                     )
+                    current_image = masked.finish() if masked else result
+                    if masked:
+                        entry["masking"] = masked.details
                     entry.update(editor=self.editor, steps=EDIT_STEPS[self.editor])
             except Exception as exc:
                 raise ExecutionFailure(step["operator"], exc, self.editor) from exc

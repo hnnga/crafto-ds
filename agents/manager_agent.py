@@ -152,7 +152,7 @@ class ManagerAgent(BaseAgent):
                     )
                     break
                 stage, t = "Execution", time.perf_counter()
-                execution = self.executor.run(plan, current, paths, rounds)
+                execution = self.executor.run(plan, current, paths, rounds, protected=protected)
                 row["execution"] = execution
                 current = execution["current_image"]
                 verify_restored = plan["steps"][0]["labels"] if plan.get("recovery") else []
