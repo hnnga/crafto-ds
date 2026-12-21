@@ -23,9 +23,11 @@ The smoke test uses the two images in `person/` as candidate fixtures. It covers
 
 ### Compare candidates in Gradio
 
-1. Open the UI on port 7860. Select a person photo, a garment, and the primary model. Expand **Use existing candidates (skip GPU generation)** and upload both outputs for the same person and garment. Select **S1 only** and click **Run CRAFTO-DS**. This path requires neither a GPU nor a Gemini key. You can use the smoke test images to see how selection works.
+1. Open the local URL printed by Gradio. Select a person photo, a garment, and the primary model. Expand **Use existing candidates (skip GPU generation)** and upload both outputs for the same person and garment. Select **S1 only** and click **Run CRAFTO-DS**. This path requires neither a GPU nor a Gemini key. You can use the smoke test images to see how selection works.
 2. To generate candidates on a GPU, leave both candidate fields empty. Gradio reuses the pair within the session while the inputs and generation settings stay the same, even with seed `-1`. Change the mode, edit request, or thresholds and run again to compare results.
 3. Changing the model, checkpoint, resolution, or mask content invalidates the cached pair. Click **Clear candidate cache** to force regeneration. For timing comparisons, separate cached runs (`tryon.reused`) from runs that generated new images.
+
+Gradio searches for a free port starting at 7860. Launchers that pass `--share --server-port 7860` also use this search. Set `GRADIO_SERVER_PORT` to change the starting port or `GRADIO_NUM_PORTS=1` to try only one port. Other explicit ports stay fixed. If another copy of the app is already running, it can still use GPU memory and API credits.
 
 ## DeCo-VTON
 

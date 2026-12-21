@@ -462,15 +462,27 @@ def build_ui():
     return demo
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--server-name", default="127.0.0.1")
-    parser.add_argument("--server-port", type=int, default=7860)
+    parser.add_argument(
+        "--server-port",
+        type=int,
+        help="Use a fixed port. With --share, 7860 enables Gradio's automatic port selection.",
+    )
     parser.add_argument("--share", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    # Older public launchers explicitly pass Gradio's default port. Let Gradio
+    # find and bind a free port itself so the tunnel follows the actual listener.
+    if args.share and args.server_port == 7860:
+        args.server_port = None
     build_ui().queue().launch(
         server_name=args.server_name,
         server_port=args.server_port,
         share=args.share,
         show_error=True,
     )
+
+
+if __name__ == "__main__":
+    main()
