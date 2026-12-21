@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from agents.execution_agents import ExecutionAgent
+from agents.execution_agents import EDITORS, ExecutionAgent
 from agents.manager_agent import ManagerAgent
 from agents.perception_agents import LocalVision, landmarks
 from agents.planning_agent import PlanningAgent
@@ -120,9 +120,12 @@ def run_workflow(
     deco_mask=None,
     catvton_steps=None,
     catvton_cfg=None,
+    editor="qwen",
 ):
     """Run live generation or re-score a frozen (primary, OOTDiffusion) pair."""
     start = time.perf_counter()
+    if editor not in EDITORS:
+        raise ValueError("Choose qwen or klein as the S2 editor.")
     if not person_image or not cloth_image:
         raise ValueError("Upload both a photo of the person and a garment image.")
     if candidates is not None and (len(candidates) != 2 or not all(candidates)):
@@ -172,7 +175,7 @@ def run_workflow(
     if "decovton_meta" in tryon:
         artifacts["deco_mask"] = tryon["decovton_meta"]["mask"]
     api = api or Gemini(DEFAULT_GEMINI_MODEL, DEFAULT_LLM_MODEL)
-    manager = ManagerAgent(vision, PlanningAgent(api), ExecutionAgent(device, vision))
+    manager = ManagerAgent(vision, PlanningAgent(api), ExecutionAgent(device, vision, editor))
     refinement = manager.run(paths, tryon["selection"], mode, budget, intent)
     report = {
         "inputs": generation,
@@ -180,6 +183,7 @@ def run_workflow(
             **api.models,
             "accessory": vision.weights.name,
             "hands": "mediapipe-hands-presence-v1",
+            "editor": editor,
         },
         "artifacts": artifacts,
         "tryon": tryon,
@@ -256,6 +260,7 @@ def run_integrated_workflow(
     deco_dataset="auto",
     deco_resolution=1024,
     deco_mask=None,
+    editor="qwen",
 ):
     import gradio as gr
 
@@ -298,6 +303,7 @@ def run_integrated_workflow(
             deco_dataset=deco_dataset,
             deco_resolution=deco_resolution,
             deco_mask=deco_mask,
+            editor=editor,
         )
     except (ValueError, RuntimeError, TimeoutError) as exc:
         raise gr.Error(str(exc)) from exc
@@ -346,6 +352,12 @@ def build_ui():
                     [("S1 only", "s1"), ("Always use S2", "always"), ("Adaptive", "adaptive")],
                     value="adaptive",
                     label="Mode",
+                )
+                editor = gr.Radio(
+                    [(label, key) for key, label in EDITORS.items()],
+                    value="qwen",
+                    label="S2 image editor",
+                    info="Used only for generative edits. Mask restoration uses the original pixels.",
                 )
                 intent = gr.Textbox(
                     label="Edit request (optional)",
@@ -454,6 +466,7 @@ def build_ui():
                 dataset,
                 resolution,
                 mask,
+                editor,
             ],
             outputs=[primary, oot, fast, final, scores, trace, report, cache],
             concurrency_limit=1,

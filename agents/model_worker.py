@@ -363,6 +363,34 @@ def oot_worker(root, mode, device_id):
     return _infer
 
 
+def klein_worker(model, device):
+    import torch
+    from diffusers import Flux2KleinPipeline
+    from PIL import Image
+
+    pipeline = Flux2KleinPipeline.from_pretrained(
+        model,
+        torch_dtype=torch.bfloat16 if device == "cuda" else torch.float32,
+        local_files_only=True,
+    ).to(device)
+
+    def _infer(input_path, output_path, prompt, steps, seed):
+        with Image.open(input_path) as source:
+            image = source.convert("RGB")
+        with torch.inference_mode():
+            result = pipeline(
+                image=image,
+                prompt=prompt,
+                num_inference_steps=steps,
+                guidance_scale=1.0,
+                generator=torch.Generator(device="cpu").manual_seed(seed),
+            )
+        result.images[0].save(output_path)
+        return {"output_image": output_path}
+
+    return _infer
+
+
 def edit_worker(model, device):
     import torch
     from diffusers import QwenImageEditPipeline
@@ -390,6 +418,26 @@ def edit_worker(model, device):
     return _infer
 
 
+def _measure_edit(infer, job, device):
+    """Time one edit separately from process startup and loading the model."""
+    import time
+
+    import torch
+
+    if device == "cuda":
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+    start = time.perf_counter()
+    result = infer(**job)
+    if device == "cuda":
+        torch.cuda.synchronize()
+    result["edit_seconds"] = time.perf_counter() - start
+    result["peak_allocated_mib"] = (
+        round(torch.cuda.max_memory_allocated() / 2**20, 1) if device == "cuda" else None
+    )
+    return result
+
+
 if __name__ == "__main__":
     # Redirect before imports/model initialization, including native writes to fd 1.
     protocol = os.fdopen(os.dup(1), "w", buffering=1)
@@ -401,13 +449,19 @@ if __name__ == "__main__":
         "deco": deco_worker,
         "oot": oot_worker,
         "edit": edit_worker,
+        "klein": klein_worker,
     }
     infer = None
     for line in sys.stdin:
         try:
             if infer is None:
-                infer = factories[sys.argv[1]](**json.loads(sys.argv[2]))
-            result = infer(**json.loads(line))
+                settings = json.loads(sys.argv[2])
+                infer = factories[sys.argv[1]](**settings)
+            job = json.loads(line)
+            if sys.argv[1] in ("klein", "edit") and job.pop("measure", False):
+                result = _measure_edit(infer, job, settings["device"])
+            else:
+                result = infer(**job)
             protocol.write(json.dumps({"result": result}, allow_nan=False) + "\n")
         except Exception as exc:  # noqa: BLE001 - return model errors to the parent
             traceback.print_exc()

@@ -9,6 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agents.workers import ENVS, interpreter
 
 CHECKS = {
+    "klein": """
+import torch
+from diffusers import Flux2KleinPipeline
+from transformers import Qwen3ForCausalLM
+""",
     "deco": """
 import torch
 from decovton import DeCoVTONPipeline, resolve_size, resolve_subfolder

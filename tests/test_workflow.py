@@ -80,7 +80,7 @@ class Workflow(unittest.TestCase):
             return []
         return [{"label": "watch", "mask": self.mask, "confidence": 0.95, "bbox": [10, 10, 20, 20]}]
 
-    def edit(self, path, out, prompt, device):
+    def edit(self, path, out, prompt, device, *, editor="qwen"):
         Image.new("RGB", (50, 50), "blue").save(out)
         return str(out)
 
@@ -158,6 +158,59 @@ class Workflow(unittest.TestCase):
         self.assertEqual(error["reason"], "unconfirmed_hand_edit")
         self.assertEqual(error["step_index"], 0)
         self.assertIn("did not confirm hand distortion", r["timeline"][-1]["message"])
+
+    def test_s2_editors_dispatch_the_same_plan_with_their_own_settings(self):
+        def worker(kind, job, **settings):
+            Image.new("RGB", (50, 50), "blue").save(job["output_path"])
+            return {"output_image": job["output_path"]}
+
+        checkpoint = self.root / "klein-4b"
+        checkpoint.mkdir()
+        (checkpoint / "model_index.json").write_text("{}")
+        env = {"KLEIN_MODEL_DIR": str(checkpoint), "HAND_EDIT_MODEL": "test/qwen"}
+        for editor, kind, steps in [("qwen", "edit", 10), ("klein", "klein", 4)]:
+            for op in ("image_edit", "hand_edit"):
+                self.api = Responses(
+                    assessment(True, distorted=op == "hand_edit"),
+                    {"steps": [{"operator": op, "prompt": "Repair the visible defect."}]},
+                )
+                with (
+                    self.subTest(editor=editor, operator=op),
+                    patch.dict(os.environ, env),
+                    patch("agents.execution_agents.edit_image", new=edit_image),
+                    patch("agents.execution_agents.call", side_effect=worker) as run,
+                ):
+                    result = self.workflow(
+                        mode="always", **({"editor": editor} if editor == "klein" else {})
+                    )
+                    self.assertEqual(result["status"], "accepted")
+                    self.assertEqual(run.call_args.args[0], kind)
+                    self.assertEqual(run.call_args.args[1]["steps"], steps)
+                    self.assertEqual(
+                        run.call_args.kwargs["model"],
+                        str(checkpoint) if editor == "klein" else "test/qwen",
+                    )
+                    entry = result["iterations"][0]["execution"]["execution_log"][0]
+                    self.assertEqual(entry["editor"], editor)
+                    self.assertIn(f"Applied · {op} · {editor}", result["timeline"][-2]["message"])
+
+    def test_missing_klein_keeps_photo_without_qwen_fallback(self):
+        self.api = Responses(
+            assessment(True), {"steps": [{"operator": "image_edit", "prompt": "Fix the collar"}]}
+        )
+        env = {"KLEIN_ENV_PYTHON": sys.executable, "KLEIN_MODEL_DIR": str(self.root / "absent")}
+        with (
+            patch.dict(os.environ, env),
+            patch("agents.execution_agents.edit_image", new=edit_image),
+            patch("agents.execution_agents.call") as run,
+        ):
+            result = self.workflow(mode="always", editor="klein")
+        run.assert_not_called()
+        self.assertEqual(result["iterations"][0]["error"]["reason"], "edit_checkpoint_missing")
+        self.assertIn("KLEIN_MODEL_DIR", result["timeline"][-1]["message"])
+        self.assertEqual(
+            Path(result["final_image"]).read_bytes(), Path(result["s1_image"]).read_bytes()
+        )
 
     def test_s1_only_and_zero_budget(self):
         for mode, budget in [("s1", 2), ("adaptive", 0), ("always", 0)]:
@@ -542,6 +595,7 @@ class Workflow(unittest.TestCase):
         ):
             first = click(None)
             click(first)
+            click(first, editor="klein")
             self.assertEqual(calls.call_count, 2)
             click(first, primary_model="catvton")
             click(first, deco_dataset="dresscode")

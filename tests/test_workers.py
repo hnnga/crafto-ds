@@ -73,3 +73,19 @@ for line in sys.stdin:
             workers.call("pose", {"hang": True})
         self.assertNotIn("pose", workers._pool)
         self.assertEqual(workers.call("pose", {})["isolated"], 1)
+
+    def test_editors_release_each_other_and_obey_low_vram(self):
+        env = {
+            "KLEIN_ENV_PYTHON": sys.executable,
+            "HAND_ENV_PYTHON": sys.executable,
+            "CRAFTO_LOW_VRAM": "0",
+        }
+        with patch.dict(os.environ, env):
+            workers.call("klein", {})
+            self.assertIn("klein", workers._pool)
+            workers.call("edit", {})
+            self.assertNotIn("klein", workers._pool)
+            os.environ["CRAFTO_LOW_VRAM"] = "1"
+            workers.call("klein", {})
+            self.assertNotIn("edit", workers._pool)
+            self.assertNotIn("klein", workers._pool)

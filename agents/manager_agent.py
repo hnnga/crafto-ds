@@ -156,7 +156,10 @@ class ManagerAgent(BaseAgent):
                 row["execution"] = execution
                 current = execution["current_image"]
                 verify_restored = plan["steps"][0]["labels"] if plan.get("recovery") else []
-                log("S2", "Applied · " + ", ".join(s["operator"] for s in plan["steps"]), t)
+                applied = ", ".join(s["operator"] for s in plan["steps"])
+                if any(s["operator"] != "accessory_restore" for s in plan["steps"]):
+                    applied += f" · {self.executor.editor}"
+                log("S2", "Applied · " + applied, t)
                 # A planned edit is not proof of intent satisfaction. Re-check on the new image.
             except Exception as exc:  # noqa: BLE001 - isolate provider errors from the demo
                 review = True

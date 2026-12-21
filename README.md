@@ -86,6 +86,7 @@ The table describes the environments created by `scripts/setup.sh`.
 | CatVTON (optional) | 3.11 | Torch 2.4, Diffusers 0.25, Hub 0.25 | CATVTON_ENV_PYTHON |
 | OOTDiffusion | 3.11 | Torch 2.4, Diffusers 0.24, ONNX Runtime 1.22.1 | OOT_ENV_PYTHON |
 | Qwen Image Edit | 3.11 | Torch 2.8, Diffusers 0.35.2, bitsandbytes | HAND_ENV_PYTHON |
+| FLUX.2 Klein trial | 3.11 | Torch 2.8, Diffusers 0.37.1, Transformers 4.57.6 | KLEIN_ENV_PYTHON |
 
 On an NVIDIA GPU with BF16 support, prepare the source trees and checkpoints, then run the following commands. Offline evaluation replay runs without a GPU.
 
@@ -141,7 +142,7 @@ In this case, if there are no protected accessories and the plan proposes a gene
 
 For rejected plans, check `error.reason` and the zero-based `error.step_index` when present. For example, `unconfirmed_hand_edit` means the planner proposed editing a hand without VLM confirmation. Request failures and malformed JSON never trigger mask recovery.
 
-Only `image_edit` and `hand_edit` use Qwen. If execution fails, check the failed iteration's `error.operator` and `error.reason`. For a missing interpreter, check the edit virtual environment and `HAND_ENV_PYTHON`. A local `HAND_EDIT_MODEL` directory must contain `model_index.json` and the checkpoint files. Run `bash scripts/run.sh scripts/check_gpu.py edit` with the same environment settings as the app to check imports and CUDA.
+Only `image_edit` and `hand_edit` use the selected image editor. If execution fails, check the failed iteration's `error.operator` and `error.reason`. For Qwen, check the edit virtual environment and `HAND_ENV_PYTHON`. A local `HAND_EDIT_MODEL` directory must contain `model_index.json` and the checkpoint files. Run `bash scripts/run.sh scripts/check_gpu.py edit` or `bash scripts/run.sh scripts/check_gpu.py klein` with the same environment settings as the app to check imports and CUDA.
 
 ### When S2 runs
 
@@ -149,10 +150,25 @@ Adaptive mode routes a case to S2 when pose similarity falls below 0.95, Δ fall
 
 If S2 confirms the current image and requests no edits, the loop stops. An edit alone does not establish that the request was fulfilled. Choose `K ≥ 2` to allow a verification round after an edit.
 
-The budget K limits S2 rounds, including failed attempts. Each round can include a VLM review, a planning step, and edits using Qwen or masks. API counters track SDK calls separately, including retries.
+The budget K limits S2 rounds, including failed attempts. Each round can include a VLM review, a planning step, and edits using the selected editor or masks. API counters track SDK calls separately, including retries.
 
 - **Always use S2** forces the first S2 round when `K > 0`. S1 checks the result of any edits. This baseline uses the current architecture and does not reproduce the old LLM manager.
 - **S1 only** or `K = 0` skips API calls. If issues remain when the budget runs out, the report sets `needs_review=true`.
+
+## Try FLUX.2 Klein on a saved candidate
+
+This optional experiment compares [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) with the current Qwen editor. It leaves the live S2 pipeline and the original session unchanged. Pass a directory containing `selected_best.png` from a previous run. The original person is shown for visual comparison only. Neither editor receives that reference. This experiment bypasses the planner and mask restoration, makes no Gemini calls and skips VTON generation.
+
+```bash
+bash scripts/klein.sh /path/to/outputs/tryon_ID --qwen --seed 555 \
+  --prompt "Restore a natural thumbs-up gesture and the wristwatch on the visible wrist. Preserve the shirt, face, pose and background."
+```
+
+The launcher installs a separate `klein` environment on first use. It recognizes a sibling `compact/venvs` server installation and reuses the uv cache there. By default it uses Torch 2.8.0 with CUDA 12.8 and requires a BF16-capable GPU. The checkpoint goes in `klein-4b/` beside `outputs/`. Check your actual storage quota if the volume reports shared space. Set `CRAFTO_DATA` to change the model storage root or `KLEIN_MODEL_DIR` to use an existing local Diffusers directory without a download.
+
+Klein runs four steps at guidance 1.0. With `--qwen`, Qwen runs ten steps on the same input, prompt and seed after the Klein process exits. The launcher skips Qwen if either its interpreter or local checkpoint is missing. Each run writes full-size outputs, `comparison.png` and `metrics.json` in a new `outputs/klein_*/` directory. Check output dimensions as the editors may resize differently. `edit_seconds` includes image I/O and inference. `total_seconds` also includes worker startup, loading and shutdown, excluding checkpoint downloads. `peak_allocated_mib` measures peak PyTorch allocations during the edit. Compare several images before deciding which editor works better.
+
+After the trial, choose **S2 image editor → FLUX.2 Klein 4B** in Gradio. Qwen remains the default. Set `KLEIN_MODEL_DIR` at launch if the checkpoint is outside the default location. Switching editors reuses the candidate pair. The report records the selected editor in `models.editor` and actual edits in `execution.execution_log`. The planner can choose different actions between runs. Use the command above for a controlled comparison with a fixed prompt.
 
 ## Experiments with shared candidates
 

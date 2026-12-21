@@ -19,11 +19,12 @@ install_env() {
             --index-strategy unsafe-best-match torch==2.8.0+cpu torchvision==0.23.0+cpu
     fi
     local -a options=()
-    if [[ "$name" == deco ]]; then
+    if [[ "$name" == deco || "$name" == klein ]]; then
         local backend="${DECO_TORCH_BACKEND:-cu128}"
+        if [[ "$name" == klein ]]; then backend="${KLEIN_TORCH_BACKEND:-cu128}"; fi
         case "$backend" in
             cpu|cu126|cu128|cu129) ;;
-            *) echo 'DECO_TORCH_BACKEND must be cpu, cu126, cu128 or cu129' >&2; exit 2 ;;
+            *) echo 'Torch backend must be cpu, cu126, cu128 or cu129' >&2; exit 2 ;;
         esac
         options=(--torch-backend "$backend" "torch==2.8.0+$backend" "torchvision==0.23.0+$backend")
     fi
@@ -56,6 +57,7 @@ case "${1:-cpu}" in
         for name in oot edit; do install_env "$name" 3.11; done
         ;;
     deco) install_env deco 3.12 ;;
+    klein) install_env klein 3.11 ;;
     cat) install_env cat 3.11 ;;
-    *) echo "Usage: $0 [cpu|yolo|gpu|deco|cat]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [cpu|yolo|gpu|deco|klein|cat]" >&2; exit 2 ;;
 esac

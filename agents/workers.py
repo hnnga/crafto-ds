@@ -19,6 +19,7 @@ _ENV = {
     "cat": "CATVTON",
     "oot": "OOT",
     "edit": "HAND",
+    "klein": "KLEIN",
 }
 
 
@@ -58,6 +59,8 @@ def call(kind, job, **settings):
     with _lock:
         if kind in ("deco", "cat"):
             _stop("cat" if kind == "deco" else "deco")
+        if kind in ("edit", "klein"):
+            _stop("edit" if kind == "klein" else "klein")
         key = (python, settings)
         old, proc = _pool.get(kind, (None, None))
         if key != old or proc.poll() is not None:
@@ -104,5 +107,8 @@ def call(kind, job, **settings):
             _stop(kind)
             raise
         finally:
-            if kind in ("deco", "cat", "oot", "edit") and os.getenv("CRAFTO_LOW_VRAM") == "1":
+            if (
+                kind in ("deco", "cat", "oot", "edit", "klein")
+                and os.getenv("CRAFTO_LOW_VRAM") == "1"
+            ):
                 _stop(kind)

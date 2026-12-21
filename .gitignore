@@ -4,6 +4,7 @@ __pycache__/
 .env
 key.json
 outputs/
+klein-4b/
 *.pt
 mobileclip_blt.ts
 mobileclip2_b.ts
