@@ -1,4 +1,6 @@
 import json
+import os
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,6 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from agents.execution_agents import edit_image
 from agents.signals import Thresholds
 from app import run_workflow, timeline
 
@@ -190,6 +193,68 @@ class Workflow(unittest.TestCase):
         r = self.workflow(intent="keep the watch")
         self.assertEqual(r["status"], "s2_error")
         self.assertFalse(r["iterations"][0]["pasted"])
+
+    def test_covered_watch_cannot_be_redrawn_by_image_edit(self):
+        self.missing = self.visible_hand = True
+        Image.new("RGB", (50, 50), "black").save(self.candidate)
+        self.api = Responses(
+            assessment(True, False, occluded=["watch"]),
+            {"steps": [{"operator": "image_edit", "prompt": "Add a classic wristwatch."}]},
+        )
+        with patch("agents.execution_agents.edit_image") as edit:
+            result = self.workflow(budget=2)
+        edit.assert_not_called()
+        row = result["iterations"][0]
+        self.assertEqual(row["signals"]["hand"]["max_q"], 1)
+        self.assertEqual(row["signals"]["accessories"]["restorable"], ["watch"])
+        self.assertEqual(row["plan"]["blocked"], "occluded_accessory")
+        self.assertEqual(row["plan"]["steps"], [])
+        self.assertEqual(result["status"], "unresolved")
+        self.assertTrue(result["needs_review"])
+        self.assertEqual(result["api_calls"], {"vlm": 1, "llm": 1})
+        self.assertEqual(
+            Path(result["final_image"]).read_bytes(), Path(result["s1_image"]).read_bytes()
+        )
+
+    def test_covered_accessory_blocks_conflicting_or_unspecified_targets(self):
+        for metadata, reason in [
+            ({"accessory_targets": ["watch"]}, "occluded_accessory"),
+            ({}, "missing_targets"),
+        ]:
+            with self.subTest(metadata=metadata):
+                self.api = Responses(
+                    assessment(True, distorted=True, occluded=["Wristwatch"]),
+                    {
+                        "steps": [
+                            {"operator": "hand_edit", "prompt": "Adjust the wrist.", **metadata}
+                        ]
+                    },
+                )
+                with patch("agents.execution_agents.edit_image") as edit:
+                    result = self.workflow(mode="always")
+                edit.assert_not_called()
+                self.assertEqual(result["iterations"][0]["plan"]["blocked"], reason)
+
+    def test_unrelated_edit_can_preserve_a_covered_watch_across_rounds(self):
+        self.api = Responses(
+            assessment(True, False, occluded=["watch"]),
+            {
+                "steps": [
+                    {"operator": "image_edit", "prompt": "Add a bag.", "accessory_targets": []}
+                ]
+            },
+            assessment(True, False),
+            {
+                "steps": [
+                    {"operator": "image_edit", "prompt": "Draw a watch.", "accessory_targets": []}
+                ]
+            },
+        )
+        with patch("agents.execution_agents.edit_image", side_effect=self.edit) as edit:
+            result = self.workflow(intent="add a bag", budget=2)
+        self.assertEqual(edit.call_count, 1)
+        self.assertIn("Keep covered accessories hidden.", edit.call_args.args[2])
+        self.assertEqual(result["iterations"][1]["plan"]["blocked"], "occluded_accessory")
 
     def test_s2_targeted_restore_and_local_recheck(self):
         self.missing = True
@@ -470,9 +535,35 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result["status"], "s2_error")
         self.assertTrue(result["needs_review"])
         self.assertNotIn("private details", json.dumps(result))
+        self.assertEqual(result["iterations"][0]["error"]["reason"], "edit_worker_failed")
         self.assertEqual(
             Path(result["s1_image"]).read_bytes(), Path(result["final_image"]).read_bytes()
         )
+
+    def test_edit_setup_errors_hide_paths_and_identify_the_failed_step(self):
+        private = self.root / "private-location"
+        denied = self.root / "not-executable"
+        denied.touch(mode=0o600)
+        for python, reason in [
+            (private / "python", "edit_python_missing"),
+            (denied, "edit_python_denied"),
+            (sys.executable, "edit_checkpoint_missing"),
+        ]:
+            self.api = Responses(
+                assessment(True, False),
+                {"steps": [{"operator": "image_edit", "prompt": "Add bag"}]},
+            )
+            env = {"HAND_ENV_PYTHON": str(python), "HAND_EDIT_MODEL": str(private)}
+            with (
+                self.subTest(reason=reason),
+                patch.dict(os.environ, env),
+                patch("agents.execution_agents.edit_image", new=edit_image),
+            ):
+                result = self.workflow(intent="add a bag")
+                error = result["iterations"][0]["error"]
+                self.assertEqual(error["operator"], "image_edit")
+                self.assertEqual(error["reason"], reason)
+                self.assertNotIn("private-location", json.dumps(result))
 
     def test_replay_rejects_incomplete_or_mixed_runs(self):
         from evaluate import load_pairs, replay

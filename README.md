@@ -129,6 +129,10 @@ YOLOE-26L checks for rings, watches, bracelets, and necklaces. For each class it
 
 S2 reviews partial losses, intermediate confidence, or substantial changes around a mask. The occlusion check measures the mean absolute difference in each RGB channel outside the mask in an expanded bounding box. A channel difference above 35 on a 0–255 scale flags a change. This heuristic can miss occlusions or alignment errors.
 
+An available mask (`restorable`) still needs approval from the visual review before S2 can use it. If the VLM marks a watch as covered by a sleeve, the manager protects that class for the rest of the run. With a protected class, generative steps must declare `accessory_targets` (an empty list for unrelated changes). A conflict in the targets or the English prompt, or a missing declaration, stops the plan before execution. The report records `plan.blocked`, keeps the current image, and requests review. This text check cannot detect every possible paraphrase.
+
+Only `image_edit` and `hand_edit` use Qwen. If execution fails, check the failed iteration's `error.operator` and `error.reason`. For a missing interpreter, check the edit virtual environment and `HAND_ENV_PYTHON`. A local `HAND_EDIT_MODEL` directory must contain `model_index.json` and the checkpoint files. Run `bash scripts/run.sh scripts/check_gpu.py edit` with the same environment settings as the app to check imports and CUDA.
+
 ### When S2 runs
 
 Adaptive mode routes a case to S2 when pose similarity falls below 0.95, Δ falls below 0.005, a score is missing, `max_q` exceeds 0.45, an accessory is ambiguous, or an edit request remains unverified. After an edit, S1 checks the new image and recomputes pose similarity. Δ only affects the initial selection because the original pair stays the same. The manager skips restoration of items the VLM identifies as occluded.

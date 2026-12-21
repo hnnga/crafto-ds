@@ -6,6 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .base import BaseAgent
+from .execution_agents import ExecutionFailure
 from .signals import reasons
 from .utils import MissingKey
 
@@ -119,13 +120,22 @@ class ManagerAgent(BaseAgent):
                 protected.update(critique["occluded"])
                 log("S2", "VLM · " + str(critique.get("analysis", "")), t)
                 stage, t = "Planner", time.perf_counter()
-                plan = self.planner.run(signals, critique, intent)
+                # Preserve the current critique in the report and carry previous
+                # occlusions into planning, just as S1 does for automatic pastes.
+                constraints = {
+                    **critique,
+                    "occluded": sorted(protected),
+                    "restore": sorted(set(critique["restore"]) - protected),
+                }
+                plan = self.planner.run(signals, constraints, intent)
                 row["plan"] = plan
                 log("S2", "Planner · " + str(plan.get("summary", "")), t)
                 if not plan["steps"]:
                     # VLM has inspected this exact image. No edit means no new pixels to check.
-                    review = critique["needs_edit"] or bool(
-                        intent and not critique["intent_satisfied"]
+                    review = (
+                        bool(plan.get("blocked"))
+                        or critique["needs_edit"]
+                        or bool(intent and not critique["intent_satisfied"])
                     )
                     status = "unresolved" if review else "confirmed"
                     log(
@@ -151,8 +161,9 @@ class ManagerAgent(BaseAgent):
                 if isinstance(getattr(exc, "code", None), int):
                     row["error"]["code"] = exc.code
                     msg += f" (HTTP {exc.code})"
-                if stage == "Execution":
-                    msg += " · check the worker, GPU, and available memory"
+                if isinstance(exc, ExecutionFailure):
+                    row["error"].update(operator=exc.operator, reason=exc.reason)
+                    msg = f"Execution · {exc}"
                 log("S2", msg + " · kept the previous image · review required", t)
                 break
 
