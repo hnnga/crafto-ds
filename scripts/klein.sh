@@ -3,7 +3,9 @@
 set -euo pipefail
 umask 077
 if [[ $# -lt 1 || "$1" == --help ]]; then
-    echo 'Usage: bash scripts/klein.sh /path/to/outputs/tryon_ID [--prompt TEXT] [--seed N] [--qwen]'
+    echo 'Usage: bash scripts/klein.sh /path/to/outputs/tryon_ID [--prompt TEXT] [--seed N] [--ref] [--qwen]'
+    echo '  --ref   Compare Klein without and with person_input.png as a reference.'
+    echo '  --qwen  Include the original Qwen editor in the comparison.'
     exit 0
 fi
 session=$(realpath -e "$1")

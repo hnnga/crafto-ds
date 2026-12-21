@@ -11,8 +11,9 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from agents.execution_agents import EDIT_STEPS
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agents.execution_agents import EDIT_STEPS, EDIT_WORKERS
 from agents.workers import call, close_workers, interpreter
 from baselines import _ONE_STEP
 
@@ -74,29 +75,49 @@ def preview(images, output):
     canvas.save(output)
 
 
-def trial(session, models, prompt, seed, device):
+def klein_models(model, revision, *, with_reference=False):
+    title = "FLUX.2 Klein 4B" if revision else "Klein (local)"
+    baseline = title + " (no reference)" if with_reference else title
+    models = [("klein", model, EDIT_STEPS["klein"], baseline, revision)]
+    if with_reference:
+        models.append(
+            ("klein_ref", model, EDIT_STEPS["klein_ref"], title + " + original photo", revision)
+        )
+    return models
+
+
+def trial(session, models, prompt, seed, device, *, standalone=True):
     source = session / "selected_best.png"
+    original = session / "person_input.png"
+    with_reference = any(key == "klein_ref" for key, *_ in models)
+    if with_reference and not original.is_file():
+        raise ValueError("The reference comparison requires person_input.png in the session.")
     images = [("Before", source)]
-    if (session / "person_input.png").is_file():
-        images.insert(0, ("Original (display only)", session / "person_input.png"))
+    if original.is_file():
+        label = "Original person (reference)" if with_reference else "Original (display only)"
+        images.insert(0, (label, original))
     folder = Path(tempfile.mkdtemp(prefix="klein_", dir=session.parent))
     print(f"Output directory: {folder}", flush=True)
     report = {"input": str(source), "prompt": prompt, "seed": seed, "device": device, "results": {}}
-    for kind, model, steps, title, revision in models:
+    for key, model, steps, title, revision in models:
         job = {
             "input_path": str(source),
-            "output_path": str(folder / f"{kind}.png"),
+            "output_path": str(folder / f"{key}.png"),
             "prompt": prompt,
             "steps": steps,
             "seed": seed,
             "measure": True,
         }
+        if key == "klein_ref":
+            job["reference_path"] = str(original)
+        kind = EDIT_WORKERS.get(key, key)
         start = time.perf_counter()
         try:
             result = call(kind, job, model=str(model), device=device)
         finally:
-            # Never let both editors compete for VRAM, even outside the shell launcher.
-            close_workers()
+            # In Gradio, respect the app's worker pool and CRAFTO_LOW_VRAM setting.
+            if standalone:
+                close_workers()
         result.update(
             total_seconds=time.perf_counter() - start,
             model=str(model),
@@ -107,9 +128,11 @@ def trial(session, models, prompt, seed, device):
         path = Path(result["output_image"])
         with Image.open(path) as image:
             result["size"] = list(image.size)
-        report["results"][kind] = result
+        if with_reference:
+            result["reference_path"] = job.get("reference_path")
+        report["results"][key] = result
         images.append((title, path))
-        # Keep Klein's results available if the optional Qwen run fails.
+        # Preserve completed variants even if a later edit fails.
         (folder / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         preview(images, folder / "comparison.png")
         print(json.dumps(result, indent=2), flush=True)
@@ -122,10 +145,18 @@ def main():
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--prompt", default=_ONE_STEP)
     parser.add_argument("--seed", type=int, default=555)
+    parser.add_argument(
+        "--ref",
+        "--with-reference",
+        action="store_true",
+        help="Also run Klein using the original person_input.png as a second image.",
+    )
     parser.add_argument("--qwen", action="store_true", help="Also run the installed Qwen editor.")
     args = parser.parse_args()
     if not (args.session / "selected_best.png").is_file() or not args.prompt.strip():
         parser.error("Provide a valid session and a nonempty edit prompt.")
+    if args.ref and not (args.session / "person_input.png").is_file():
+        parser.error("--ref requires person_input.png in the session.")
     import torch
 
     device = os.getenv("CRAFTO_DEVICE", "cuda")
@@ -136,8 +167,7 @@ def main():
     elif device != "cpu" or not os.getenv("KLEIN_MODEL_DIR"):
         parser.error("Use cuda, or cpu with a local KLEIN_MODEL_DIR for offline tests.")
     model, revision = checkpoint(args.data)
-    title = "FLUX.2 Klein 4B" if revision else "Klein (local)"
-    models = [("klein", model, EDIT_STEPS["klein"], title, revision)]
+    models = klein_models(model, revision, with_reference=args.ref)
     if args.qwen:
         qwen = Path(os.getenv("HAND_EDIT_MODEL", args.data / "qwen"))
         if not (qwen / "model_index.json").is_file() or not os.access(interpreter("edit"), os.X_OK):

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from agents.execution_agents import EDITORS, ExecutionAgent
+from agents.execution_agents import EDITORS, ExecutionAgent, klein_directory
 from agents.manager_agent import ManagerAgent
 from agents.perception_agents import LocalVision, landmarks
 from agents.planning_agent import PlanningAgent
@@ -125,7 +125,7 @@ def run_workflow(
     """Run live generation or re-score a frozen (primary, OOTDiffusion) pair."""
     start = time.perf_counter()
     if editor not in EDITORS:
-        raise ValueError("Choose qwen or klein as the S2 editor.")
+        raise ValueError(f"Choose an S2 editor from {', '.join(EDITORS)}.")
     if not person_image or not cloth_image:
         raise ValueError("Upload both a photo of the person and a garment image.")
     if candidates is not None and (len(candidates) != 2 or not all(candidates)):
@@ -287,7 +287,7 @@ def run_integrated_workflow(
         pair = None
         if primary_input or oot_input:
             pair = (primary_input, oot_input)
-        elif cache and cache["key"] == key and all(Path(p).is_file() for p in cache["pair"]):
+        elif cache and cache.get("key") == key and all(Path(p).is_file() for p in cache["pair"]):
             pair = cache["pair"]
         report = run_workflow(
             person_image,
@@ -312,6 +312,9 @@ def run_integrated_workflow(
     sel = report["tryon"]["selection"]
     if not primary_input:
         cache = {"key": key, "pair": (paths[primary_model], paths["oot"])}
+    # Keep the reference and selected candidate together even if the user
+    # replaces an upload before clicking Compare. Only server-side state is used.
+    cache = {**(cache or {}), "trial_session": paths["session_dir"]}
     return (
         paths[primary_model],
         paths["oot"],
@@ -325,6 +328,36 @@ def run_integrated_workflow(
         json.dumps(report, ensure_ascii=False, indent=2),
         cache,
     )
+
+
+def compare_klein(cache, prompt, seed):
+    """Compare the two Klein modes locally on the last selected try-on."""
+    import gradio as gr
+
+    from scripts.klein_trial import klein_models, trial
+
+    if not cache or not cache.get("trial_session"):
+        raise gr.Error("Run CRAFTO-DS first. S1 only is enough for this comparison.")
+    session = Path(cache["trial_session"])
+    if not all((session / name).is_file() for name in ("selected_best.png", "person_input.png")):
+        raise gr.Error("The saved try-on or original photo is missing. Run CRAFTO-DS again.")
+    if not prompt or not prompt.strip():
+        raise gr.Error("Enter an edit prompt for both versions of Klein.")
+    model = klein_directory()
+    if not (model / "model_index.json").is_file():
+        raise gr.Error("Install Klein with scripts/klein.sh or check KLEIN_MODEL_DIR.")
+    try:
+        folder = trial(
+            session,
+            klein_models(model, None, with_reference=True),
+            prompt.strip(),
+            int(seed),
+            os.getenv("CRAFTO_DEVICE", "cuda"),
+            standalone=False,
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise gr.Error("Klein comparison failed. Check the Klein worker and GPU logs.") from exc
+    return str(folder / "comparison.png")
 
 
 def build_ui():
@@ -357,7 +390,10 @@ def build_ui():
                     [(label, key) for key, label in EDITORS.items()],
                     value="qwen",
                     label="S2 image editor",
-                    info="Used only for generative edits. Mask restoration uses the original pixels.",
+                    info=(
+                        "Klein + original photo uses the person photo as a second input. "
+                        "Mask restoration bypasses all editors."
+                    ),
                 )
                 intent = gr.Textbox(
                     label="Edit request (optional)",
@@ -420,11 +456,33 @@ def build_ui():
                 trace = gr.HTML()
                 with gr.Accordion("JSON report", open=False):
                     report = gr.Textbox(lines=16, interactive=False, show_label=False)
+                with gr.Accordion("Compare Klein 4B with and without a reference", open=False):
+                    gr.Markdown(
+                        "Runs two local edits on the last selected try-on, before mask restoration. "
+                        "Both use the same prompt and seed. Only the second sees the original "
+                        "person photo. No new try-on or Gemini calls."
+                    )
+                    comparison_prompt = gr.Textbox(
+                        label="Shared edit prompt",
+                        value=(
+                            "Restore the original hand gesture and missing visible accessories. "
+                            "Use the original person photo as a reference if available. "
+                            "Keep the try-on outfit, face and background unchanged."
+                        ),
+                        lines=3,
+                    )
+                    comparison_seed = gr.Slider(0, 2147483647, 555, step=1, label="Edit seed")
+                    compare = gr.Button("Compare both Klein versions")
+                    comparison = gr.Image(
+                        label="Original · Before · Klein · Klein + original photo",
+                        format="png",
+                        interactive=False,
+                    )
         with gr.Row():
             gr.Examples(list_images(APP_ROOT / "person"), person, label="Example photos")
             gr.Examples(list_images(APP_ROOT / "clothes"), cloth, label="Example garments")
 
-        clear_on_switch = [oot_in, mask, oot, fast, final, scores, trace, report, cache]
+        clear_on_switch = [oot_in, mask, oot, fast, final, scores, trace, report, cache, comparison]
 
         def switch_model(model):
             label = PRIMARY_MODELS[model]
@@ -440,6 +498,13 @@ def build_ui():
             switch_model,
             inputs=primary_model,
             outputs=[deco_options, primary_in, primary, primary_steps, *clear_on_switch],
+            concurrency_id="tryon",
+        )
+        compare.click(
+            compare_klein,
+            inputs=[cache, comparison_prompt, comparison_seed],
+            outputs=comparison,
+            concurrency_limit=1,
             concurrency_id="tryon",
         )
         run.click(
@@ -471,7 +536,7 @@ def build_ui():
             outputs=[primary, oot, fast, final, scores, trace, report, cache],
             concurrency_limit=1,
             concurrency_id="tryon",
-        )
+        ).success(lambda: None, outputs=comparison, queue=False)
     return demo
 
 

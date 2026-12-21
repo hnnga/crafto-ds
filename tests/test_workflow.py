@@ -168,7 +168,11 @@ class Workflow(unittest.TestCase):
         checkpoint.mkdir()
         (checkpoint / "model_index.json").write_text("{}")
         env = {"KLEIN_MODEL_DIR": str(checkpoint), "HAND_EDIT_MODEL": "test/qwen"}
-        for editor, kind, steps in [("qwen", "edit", 10), ("klein", "klein", 4)]:
+        for editor, kind, steps in [
+            ("qwen", "edit", 10),
+            ("klein", "klein", 4),
+            ("klein_ref", "klein", 4),
+        ]:
             for op in ("image_edit", "hand_edit"):
                 self.api = Responses(
                     assessment(True, distorted=op == "hand_edit"),
@@ -181,17 +185,28 @@ class Workflow(unittest.TestCase):
                     patch("agents.execution_agents.call", side_effect=worker) as run,
                 ):
                     result = self.workflow(
-                        mode="always", **({"editor": editor} if editor == "klein" else {})
+                        mode="always", **({"editor": editor} if editor != "qwen" else {})
                     )
                     self.assertEqual(result["status"], "accepted")
                     self.assertEqual(run.call_args.args[0], kind)
-                    self.assertEqual(run.call_args.args[1]["steps"], steps)
+                    job = run.call_args.args[1]
+                    self.assertEqual(job["steps"], steps)
                     self.assertEqual(
                         run.call_args.kwargs["model"],
-                        str(checkpoint) if editor == "klein" else "test/qwen",
+                        str(checkpoint) if kind == "klein" else "test/qwen",
                     )
                     entry = result["iterations"][0]["execution"]["execution_log"][0]
                     self.assertEqual(entry["editor"], editor)
+                    if editor == "klein_ref":
+                        original = Path(job["input_path"]).with_name("person_input.png")
+                        self.assertEqual(job["reference_path"], str(original))
+                        self.assertEqual(original.read_bytes(), Path(self.source).read_bytes())
+                        self.assertIn("image 2", job["prompt"])
+                        self.assertTrue(job["prompt"].endswith(entry["step"]["prompt"]))
+                        self.assertEqual(entry["prompt"], job["prompt"])
+                    else:
+                        self.assertNotIn("reference_path", job)
+                        self.assertEqual(job["prompt"], entry["step"]["prompt"])
                     self.assertIn(f"Applied · {op} · {editor}", result["timeline"][-2]["message"])
 
     def test_missing_klein_keeps_photo_without_qwen_fallback(self):
@@ -596,6 +611,7 @@ class Workflow(unittest.TestCase):
             first = click(None)
             click(first)
             click(first, editor="klein")
+            click(first, editor="klein_ref")
             self.assertEqual(calls.call_count, 2)
             click(first, primary_model="catvton")
             click(first, deco_dataset="dresscode")
@@ -664,6 +680,9 @@ class Workflow(unittest.TestCase):
             first = click("s1", 11, None)
             second = click("always", 11, first[-1])
             self.assertEqual(generated, ["cat", "oot"])
+            self.assertEqual(
+                second[-1]["trial_session"], json.loads(second[6])["artifacts"]["session_dir"]
+            )
             self.assertTrue(json.loads(second[6])["tryon"]["reused"])
             self.assertEqual(json.loads(second[6])["refinement"]["status"], "confirmed")
             click("adaptive", 12, second[-1])

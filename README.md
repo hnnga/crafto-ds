@@ -157,18 +157,35 @@ The budget K limits S2 rounds, including failed attempts. Each round can include
 
 ## Try FLUX.2 Klein on a saved candidate
 
-This optional experiment compares [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) with the current Qwen editor. It leaves the live S2 pipeline and the original session unchanged. Pass a directory containing `selected_best.png` from a previous run. The original person is shown for visual comparison only. Neither editor receives that reference. This experiment bypasses the planner and mask restoration, makes no Gemini calls and skips VTON generation.
+The [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) comparison runs locally on the selected try-on before mask restoration. It skips VTON generation and Gemini, leaving the original session unchanged.
+
+**In Gradio**, run CRAFTO-DS once (S1 only is sufficient), then open **Compare Klein 4B with and without a reference** below the JSON report. Set the shared prompt and seed and click **Compare both Klein versions**. The comparison uses the saved inputs from that run, even if you change the uploads afterward. Install the Klein checkpoint first using the command below.
+
+**In the terminal**, pass the saved session directory, which contains `selected_best.png` and `person_input.png`:
 
 ```bash
-bash scripts/klein.sh /path/to/outputs/tryon_ID --qwen --seed 555 \
-  --prompt "Restore a natural thumbs-up gesture and the wristwatch on the visible wrist. Preserve the shirt, face, pose and background."
+bash scripts/klein.sh /path/to/outputs/tryon_ID --ref --seed 555 \
+  --prompt "Edit the first image. Restore the thumbs-up gesture and wristwatch using the original photo if available. Keep the try-on outfit, face and background unchanged."
 ```
+
+| Option | Edits in order |
+| --- | --- |
+| No flags | Klein on the try-on alone (original behavior) |
+| `--ref` | Klein alone, then Klein with the original person as a second image |
+| `--qwen` | Klein alone, then Qwen alone |
+| `--ref --qwen` | Both Klein variants, then Qwen alone |
+
+Both Klein variants use the same checkpoint, seed, prompt and four steps. Only `klein_ref` receives `[selected_best.png, person_input.png]`. The first image determines output dimensions. The reference guides generation and can also influence the outfit. Check for changes outside the requested edit. The second image may increase GPU memory use.
 
 The launcher installs a separate `klein` environment on first use. It recognizes a sibling `compact/venvs` server installation and reuses the uv cache there. By default it uses Torch 2.8.0 with CUDA 12.8 and requires a BF16-capable GPU. The checkpoint goes in `klein-4b/` beside `outputs/`. Check your actual storage quota if the volume reports shared space. Set `CRAFTO_DATA` to change the model storage root or `KLEIN_MODEL_DIR` to use an existing local Diffusers directory without a download.
 
-Klein runs four steps at guidance 1.0. With `--qwen`, Qwen runs ten steps on the same input, prompt and seed after the Klein process exits. The launcher skips Qwen if either its interpreter or local checkpoint is missing. Each run writes full-size outputs, `comparison.png` and `metrics.json` in a new `outputs/klein_*/` directory. Check output dimensions as the editors may resize differently. `edit_seconds` includes image I/O and inference. `total_seconds` also includes worker startup, loading and shutdown, excluding checkpoint downloads. `peak_allocated_mib` measures peak PyTorch allocations during the edit. Compare several images before deciding which editor works better.
+Each comparison writes new files in `outputs/klein_*/`:
 
-After the trial, choose **S2 image editor → FLUX.2 Klein 4B** in Gradio. Qwen remains the default. Set `KLEIN_MODEL_DIR` at launch if the checkpoint is outside the default location. Switching editors reuses the candidate pair. The report records the selected editor in `models.editor` and actual edits in `execution.execution_log`. The planner can choose different actions between runs. Use the command above for a controlled comparison with a fixed prompt.
+- `klein.png` is the original single-image edit. `klein_ref.png` is the reference edit when requested. Qwen produces `edit.png` if requested and installed.
+- `comparison.png` shows the original photo when available, the selected try-on and each completed edit. Earlier results remain available if a later edit fails.
+- `metrics.json` records the shared prompt and seed, each output size and the reference path for the reference trial. Compare `edit_seconds` (image I/O and inference) and `peak_allocated_mib` (peak PyTorch allocation). CLI `total_seconds` includes worker startup and shutdown. Gradio may reuse the worker when low-VRAM mode is off.
+
+**For live S2**, choose **FLUX.2 Klein 4B** or **FLUX.2 Klein 4B + original photo** under **S2 image editor**. Qwen remains the default. Switching editors reuses the candidate pair. In reference mode, S2 passes the current edit first and the original person second, and adds image roles to the planned prompt. Mask-only operations bypass both editors. See `models.editor` and `execution.execution_log` in the report. Use the separate comparison above for a fixed prompt because the live planner can choose different steps.
 
 ## Experiments with shared candidates
 

@@ -374,9 +374,14 @@ def klein_worker(model, device):
         local_files_only=True,
     ).to(device)
 
-    def _infer(input_path, output_path, prompt, steps, seed):
+    def _infer(input_path, output_path, prompt, steps, seed, reference_path=None):
         with Image.open(input_path) as source:
             image = source.convert("RGB")
+        if reference_path is not None:
+            # Flux2KleinPipeline uses the first image for output dimensions.
+            # Additional images condition the same edit, not a batch of edits.
+            with Image.open(reference_path) as ref:
+                image = [image, ref.convert("RGB")]
         with torch.inference_mode():
             result = pipeline(
                 image=image,
