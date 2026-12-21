@@ -50,7 +50,7 @@ def select_better_tryon(
         return None
 
     if not any(p and Path(p).is_file() for p in (catvton_image, oot_image)):
-        raise ValueError("Thiếu cả hai ứng viên.")
+        raise ValueError("Neither candidate image is available.")
     result = select_candidate(catvton_image, oot_image, score, primary_model)
     if not result["selected_image"] or not Path(result["selected_image"]).is_file():
         result.update(selected_model="ootdiffusion", selected_image=oot_image)
@@ -70,7 +70,7 @@ class WorkflowPaths:
 
 def make_workflow_paths(output_dir=DEFAULT_OUTPUT_DIR, primary_model="decovton"):
     if primary_model not in PRIMARY_MODELS:
-        raise ValueError("Chọn decovton hoặc catvton.")
+        raise ValueError("Choose decovton or catvton.")
     output_dir = Path(output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix="tryon_", dir=output_dir))
@@ -124,13 +124,13 @@ def run_workflow(
     """Run live generation or re-score a frozen (primary, OOTDiffusion) pair."""
     start = time.perf_counter()
     if not person_image or not cloth_image:
-        raise ValueError("Cần tải lên cả ảnh người và ảnh quần áo.")
+        raise ValueError("Upload both a photo of the person and a garment image.")
     if candidates is not None and (len(candidates) != 2 or not all(candidates)):
-        raise ValueError("Cần cung cấp cả hai ảnh ứng viên hoặc để trống cả hai.")
+        raise ValueError("Upload both candidate images or leave both fields empty.")
     # Preserve keyword calls from CatVTON-only versions.
     if catvton_steps is not None or catvton_cfg is not None:
         if primary_model not in (None, "catvton"):
-            raise ValueError("Tham số catvton_steps/catvton_cfg chỉ dùng với CatVTON.")
+            raise ValueError("The catvton_steps and catvton_cfg parameters apply only to CatVTON.")
         primary_model = "catvton"
         if catvton_steps is not None:
             primary_steps = catvton_steps
@@ -141,7 +141,7 @@ def run_workflow(
     if primary_steps is None:
         primary_steps = 50 if primary_model == "decovton" else 40
     if cloth_type not in ("upper", "lower", "overall", "dress"):
-        raise ValueError("Loại trang phục không hợp lệ.")
+        raise ValueError("Invalid garment type.")
     if primary_model == "decovton":
         deco_dataset = deco_preset(cloth_type, deco_dataset, deco_resolution)
     paths = make_workflow_paths(output_dir, primary_model)
@@ -201,17 +201,17 @@ def timeline(report):
     tr, result = report["tryon"], report["refinement"]
     sel = tr["selection"]
     calls = result["api_calls"]
-    status = "Cần người xem lại" if result["needs_review"] else "Đã chấp nhận"
+    status = "Needs human review" if result["needs_review"] else "Accepted"
     title = (
         f"<strong>{status}</strong> · {report['total_seconds']:.2f} s · "
         f"S2 {result['s2_rounds']}/{result['budget']} · "
         f"API {sum(calls.values())} (VLM {calls['vlm']}, LLM {calls['llm']})"
     )
-    first = "Dùng lại ứng viên" if tr["reused"] else "Sinh ứng viên"
+    first = "Reused candidates" if tr["reused"] else "Generated candidates"
     rows = [
         {
             "system": "S1",
-            "message": f"{first} · chọn {sel['selected_model']} · "
+            "message": f"{first} · Selected {sel['selected_model']} · "
             f"s_pose = {_score(sel['s_pose'])} · Δ = {_score(sel['delta'])}",
             "seconds": tr["seconds"],
             "api": {},
@@ -225,7 +225,7 @@ def timeline(report):
             f'<li style="border-left:4px solid {color};padding:8px;margin:6px 0">'
             f'<b style="background:{color};color:white;padding:2px 6px">{system}</b> '
             f"{escape(row['message'])} · {row['seconds']:.2f} s · "
-            f"API tích lũy {sum(row['api'].values())}</li>"
+            f"Cumulative API calls {sum(row['api'].values())}</li>"
         )
     return title + "<ol style='list-style:none'>" + "".join(items) + "</ol>"
 
@@ -262,9 +262,9 @@ def run_integrated_workflow(
     try:
         thresholds = Thresholds(pose, delta, hand, low, high, visibility)
         if not person_image or not cloth_image:
-            raise ValueError("Cần tải lên cả ảnh người và ảnh quần áo.")
+            raise ValueError("Upload both a photo of the person and a garment image.")
         if not 0 <= budget <= 5 or int(budget) != budget:
-            raise ValueError("K phải là số nguyên từ 0 đến 5.")
+            raise ValueError("The S2 budget (K) must be an integer from 0 to 5.")
         args = (cloth_type, primary_steps, primary_cfg, oot_steps, oot_cfg, seed, oot_mode)
         deco = primary_model == "decovton"
         if not deco:
@@ -327,89 +327,90 @@ def build_ui():
     with gr.Blocks(title="CRAFTO-DS") as demo:
         cache = gr.State(None)
         gr.Markdown(
-            "# CRAFTO-DS · Thử đồ nhanh – chậm\n"
-            "Đổi chế độ và chạy lại để so sánh trên cùng cặp ứng viên. "
-            "S2 gửi ảnh người, trang phục, kết quả và ý định tới Gemini. "
-            "Chọn **Chỉ S1** để xử lý cục bộ."
+            "# CRAFTO-DS · Virtual try-on with S1 and S2\n"
+            "Switch modes and run again to compare the same two candidates. "
+            "S2 sends both photos, the current result, and your edit request to Gemini. "
+            "Choose **S1 only** to keep processing local."
         )
         with gr.Row():
             with gr.Column(scale=1):
-                person = gr.Image(label="Ảnh người", type="filepath", height=260, format="png")
-                cloth = gr.Image(label="Trang phục", type="filepath", height=180, format="png")
-                kind = gr.Radio(
-                    ["upper", "lower", "overall"], label="Loại trang phục", value="upper"
-                )
+                person = gr.Image(label="Person photo", type="filepath", height=260, format="png")
+                cloth = gr.Image(label="Garment image", type="filepath", height=180, format="png")
+                kind = gr.Radio(["upper", "lower", "overall"], label="Garment type", value="upper")
                 primary_model = gr.Radio(
                     [(label, key) for key, label in PRIMARY_MODELS.items()],
                     value="decovton",
-                    label="Ứng viên thứ nhất · so với OOTDiffusion",
+                    label="Model to compare with OOTDiffusion",
                 )
                 mode = gr.Radio(
-                    [("Chỉ S1", "s1"), ("Luôn S2", "always"), ("Thích nghi", "adaptive")],
+                    [("S1 only", "s1"), ("Always use S2", "always"), ("Adaptive", "adaptive")],
                     value="adaptive",
-                    label="Chế độ",
+                    label="Mode",
                 )
                 intent = gr.Textbox(
-                    label="Ý định (tuỳ chọn)", placeholder="Giữ đồng hồ, không sửa tay trái…"
+                    label="Edit request (optional)",
+                    placeholder="Keep the watch and leave the left hand unchanged.",
                 )
-                budget = gr.Slider(0, 5, 2, step=1, label="Ngân sách K · số vòng S2 tối đa")
-                with gr.Accordion("Dùng cặp ứng viên có sẵn (không cần GPU sinh ảnh)", open=False):
-                    primary_in = gr.Image(type="filepath", label="DeCo-VTON có sẵn", format="png")
-                    oot_in = gr.Image(type="filepath", label="OOTDiffusion có sẵn", format="png")
-                run = gr.Button("Chạy CRAFTO-DS", variant="primary")
-                with gr.Accordion("Ngưỡng S1 · giá trị khởi tạo, chưa hiệu chỉnh", open=False):
+                budget = gr.Slider(0, 5, 2, step=1, label="S2 budget (K) · Maximum rounds")
+                with gr.Accordion("Use existing candidates (skip GPU generation)", open=False):
+                    primary_in = gr.Image(
+                        type="filepath", label="Existing DeCo-VTON image", format="png"
+                    )
+                    oot_in = gr.Image(
+                        type="filepath", label="Existing OOTDiffusion image", format="png"
+                    )
+                run = gr.Button("Run CRAFTO-DS", variant="primary")
+                with gr.Accordion("S1 thresholds · Uncalibrated defaults", open=False):
                     defaults = DEFAULT_THRESHOLDS
                     sliders = [
                         gr.Slider(0, 1, getattr(defaults, k), step=0.001, label=label)
                         for k, label in [
-                            ("pose", "τp · pose"),
-                            ("delta", "τΔ · khoảng cách"),
-                            ("hand", "τh · nghi ngờ tay"),
-                            ("low", "τa thấp"),
-                            ("high", "τa cao"),
-                            ("visibility", "Visibility tối thiểu"),
+                            ("pose", "τp · Pose similarity"),
+                            ("delta", "τΔ · Score gap"),
+                            ("hand", "τh · Hand anomaly score"),
+                            ("low", "τa · Low accessory confidence"),
+                            ("high", "τa · High accessory confidence"),
+                            ("visibility", "Minimum visibility"),
                         ]
                     ]
-                with gr.Accordion("Sinh ảnh", open=False):
+                with gr.Accordion("Image generation", open=False):
                     with gr.Group() as deco_options:
                         dataset = gr.Radio(
                             ["auto", "vitonhd", "dresscode"],
                             value="auto",
-                            label="DeCo-VTON · checkpoint",
+                            label="DeCo-VTON · Checkpoint",
                         )
                         resolution = gr.Radio(
-                            [512, 1024], value=1024, label="DeCo-VTON · chiều cao ảnh"
+                            [512, 1024], value=1024, label="DeCo-VTON · Image height (px)"
                         )
                         mask = gr.Image(
                             type="filepath",
                             image_mode="L",
                             format="png",
-                            label="Mask DeCo-VTON · trắng là vùng thay đồ, để trống để dùng mask OOT",
+                            label="DeCo-VTON mask · White marks the edit area. Leave blank for OOT.",
                         )
-                    primary_steps = gr.Slider(
-                        20, 60, 50, step=2, label="Số bước · ứng viên thứ nhất"
-                    )
-                    primary_cfg = gr.Slider(0, 7.5, 2.5, step=0.5, label="CFG · ứng viên thứ nhất")
+                    primary_steps = gr.Slider(20, 60, 50, step=2, label="Primary model steps")
+                    primary_cfg = gr.Slider(0, 7.5, 2.5, step=0.5, label="Primary model CFG")
                     oot_steps = gr.Slider(20, 60, 40, step=2, label="OOTDiffusion steps")
                     oot_cfg = gr.Slider(1, 5, 2, step=0.1, label="OOTDiffusion CFG")
                     seed = gr.Slider(-1, 2147483647, 555, step=1, label="Seed")
                     oot_mode = gr.Radio(["auto", "hd", "dc"], label="OOT mode", value="auto")
-                    gr.Button("Xoá bộ nhớ ứng viên").click(lambda: None, outputs=cache)
+                    gr.Button("Clear candidate cache").click(lambda: None, outputs=cache)
             with gr.Column(scale=2):
                 with gr.Row():
                     primary = gr.Image(label="DeCo-VTON", height=260)
                     oot = gr.Image(label="OOTDiffusion", height=260)
                 scores = gr.Markdown()
                 with gr.Row():
-                    fast = gr.Image(label="Sau S1", height=340)
-                    final = gr.Image(label="Kết quả cuối", height=340)
-                gr.Markdown("### Dòng thời gian & chi phí")
+                    fast = gr.Image(label="After S1", height=340)
+                    final = gr.Image(label="Final result", height=340)
+                gr.Markdown("### Timeline and API usage")
                 trace = gr.HTML()
-                with gr.Accordion("Báo cáo JSON", open=False):
+                with gr.Accordion("JSON report", open=False):
                     report = gr.Textbox(lines=16, interactive=False, show_label=False)
         with gr.Row():
-            gr.Examples(list_images(APP_ROOT / "person"), person, label="Ảnh người mẫu")
-            gr.Examples(list_images(APP_ROOT / "clothes"), cloth, label="Trang phục mẫu")
+            gr.Examples(list_images(APP_ROOT / "person"), person, label="Example photos")
+            gr.Examples(list_images(APP_ROOT / "clothes"), cloth, label="Example garments")
 
         clear_on_switch = [oot_in, mask, oot, fast, final, scores, trace, report, cache]
 
@@ -417,7 +418,7 @@ def build_ui():
             label = PRIMARY_MODELS[model]
             return (
                 gr.update(visible=model == "decovton"),
-                gr.update(label=f"{label} có sẵn", value=None),
+                gr.update(label=f"Existing {label} image", value=None),
                 gr.update(label=label, value=None),
                 50 if model == "decovton" else 40,
                 *([None] * len(clear_on_switch)),

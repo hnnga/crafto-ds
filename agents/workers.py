@@ -84,17 +84,17 @@ def call(kind, job, **settings):
                     cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env
                 )
             except OSError as exc:
-                raise RuntimeError(f"Kiểm tra {_ENV[kind]}_ENV_PYTHON={python}") from exc
+                raise RuntimeError(f"Check {_ENV[kind]}_ENV_PYTHON={python}") from exc
             _pool[kind] = (key, proc)
         try:
             proc.stdin.write(json.dumps(job) + "\n")
             proc.stdin.flush()
             if not select.select([proc.stdout], [], [], timeout)[0]:
-                raise TimeoutError(f"{kind} quá thời gian {timeout}s")
+                raise TimeoutError(f"The {kind} worker timed out after {timeout} seconds.")
             line = proc.stdout.readline()
             if not line:
                 raise RuntimeError(
-                    f"{kind} dừng bất thường. Kiểm tra {_ENV[kind]}_ENV_PYTHON và log."
+                    f"The {kind} worker stopped unexpectedly. Check {_ENV[kind]}_ENV_PYTHON and the logs."
                 )
             reply = json.loads(line)
             if "error" in reply:

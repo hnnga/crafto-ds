@@ -1,10 +1,12 @@
-# CRAFTO-DS · Thử đồ nhanh – chậm
+# CRAFTO-DS · Virtual try-on with S1 and S2
 
-Gradio cho phép so sánh **Chỉ S1**, **Luôn S2** và **Thích nghi** trên cùng cặp ảnh **DeCo-VTON và OOTDiffusion**. Có thể đổi ứng viên thứ nhất sang CatVTON để đối chứng. Sau mỗi lần chạy, xem điểm pose, kết quả sau S1, ảnh cuối, lý do chuyển tầng, thời gian và số lần gọi VLM/LLM. Mỗi phiên có thư mục riêng trong `outputs/tryon_*/`, gồm ảnh đầu vào, ứng viên, mask, các bước sửa và `report.json`.
+Compare **S1 only**, **Always use S2**, and **Adaptive** in Gradio using the same pair of try-on images. By default, CRAFTO-DS compares **DeCo-VTON** with **OOTDiffusion**. You can switch the primary model to CatVTON.
 
-## Chạy cục bộ trên CPU
+Each run shows the pose scores, the result after S1, the final image, the reasons for using S2, elapsed time, and VLM and LLM call counts. The app saves inputs, candidates, masks, intermediate edits, and `report.json` in a separate `outputs/tryon_*/` directory for each run.
 
-Dùng Linux x86_64, Git, Bash, curl, sha256sum và [uv](https://docs.astral.sh/uv/). Chạy tại thư mục gốc của repo. Có thể dùng `crafto.ipynb` trên Colab.
+## Run locally on CPU
+
+Use Linux x86_64 with Git, Bash, curl, sha256sum, and [uv](https://docs.astral.sh/uv/). Run the commands from the repository root. For Colab, open `crafto.ipynb`.
 
 ```bash
 bash scripts/setup.sh cpu
@@ -13,31 +15,37 @@ bash scripts/run.sh scripts/smoke.py
 bash scripts/run.sh
 ```
 
-- Script cài UI, MediaPipe và YOLOE vào ba môi trường riêng. Script tải `yoloe-26l-seg.pt` và `mobileclip2_b.ts` từ [Ultralytics Assets v8.4.0](https://github.com/ultralytics/assets/releases/tag/v8.4.0) vào `.venvs/models` và kiểm tra SHA-256 của cả hai file. Lần đầu sẽ chậm hơn do nạp mô hình.
-- Nếu đã cài bản cũ, chạy `bash scripts/setup.sh yolo` rồi khởi động lại ứng dụng. Lệnh này chỉ cập nhật môi trường YOLOE và hai file trọng số. Để dùng bản mặc định, bỏ giá trị `ACCESSORY_MODEL_PATH` nếu đang trỏ tới checkpoint cũ. Nếu dùng `YOLO_ENV_PYTHON` riêng, cập nhật môi trường đó theo `requirements/yolo.txt`. Có thể đổi thư mục trọng số bằng `CRAFTO_MODEL_DIR` khi cài và khi chạy.
-- Smoke test dùng hai ảnh trong `person/` làm dữ liệu kiểm thử thay cho ứng viên. Nó che đồng hồ bằng mask trong bản sao tạm rồi kiểm tra việc phục hồi từng pixel. Đây chỉ là phép thử chức năng.
-- Trên giao diện cổng 7860, chọn ảnh người, trang phục và tên bộ sinh ứng viên thứ nhất, mở **Dùng cặp ứng viên có sẵn** và tải hai ảnh đầu ra tương ứng của cùng người và trang phục. Chọn **Chỉ S1**. Không cần GPU hay khoá Gemini cho đường chạy này. Có thể dùng ảnh mẫu như smoke test để xem cơ chế chọn.
-- Nếu để trống cả hai ô ứng viên, ứng dụng gọi hai bộ sinh trên GPU. Trong một phiên, bộ nhớ Gradio dùng lại cặp đã sinh khi ảnh vào và tham số sinh không đổi, kể cả seed -1. Đổi chế độ, ý định hay ngưỡng rồi chạy lại. Thay bộ sinh, checkpoint, độ phân giải hoặc nội dung mask sẽ làm mất hiệu lực của cặp đã lưu. Xoá bộ nhớ ứng viên để sinh lại. Khi so sánh thời gian, tách các lượt dùng lại ảnh (`tryon.reused`) khỏi lượt sinh thật.
+The setup script installs the UI, MediaPipe, and YOLOE in separate environments. It downloads `yoloe-26l-seg.pt` and `mobileclip2_b.ts` from [Ultralytics Assets v8.4.0](https://github.com/ultralytics/assets/releases/tag/v8.4.0) to `.venvs/models` and verifies the SHA-256 checksum of each file. The first run takes longer while the models load.
+
+To upgrade an older installation, run `bash scripts/setup.sh yolo` and restart the app. This updates only the YOLOE environment and its two weight files. Unset `ACCESSORY_MODEL_PATH` if it points to an old checkpoint and you want the default model. If you use a custom `YOLO_ENV_PYTHON`, update that environment with `requirements/yolo.txt`. To use another weights directory, set `CRAFTO_MODEL_DIR` during both setup and launch.
+
+The smoke test uses the two images in `person/` as candidate fixtures. It covers the watch in a temporary copy and verifies that restoration recovers the original pixels. This checks functionality only.
+
+### Compare candidates in Gradio
+
+1. Open the UI on port 7860. Select a person photo, a garment, and the primary model. Expand **Use existing candidates (skip GPU generation)** and upload both outputs for the same person and garment. Select **S1 only** and click **Run CRAFTO-DS**. This path requires neither a GPU nor a Gemini key. You can use the smoke test images to see how selection works.
+2. To generate candidates on a GPU, leave both candidate fields empty. Gradio reuses the pair within the session while the inputs and generation settings stay the same, even with seed `-1`. Change the mode, edit request, or thresholds and run again to compare results.
+3. Changing the model, checkpoint, resolution, or mask content invalidates the cached pair. Click **Clear candidate cache** to force regeneration. For timing comparisons, separate cached runs (`tryon.reused`) from runs that generated new images.
 
 ## DeCo-VTON
 
-Bản tích hợp cài [mã nguồn chính thức](https://github.com/Levinna/DeCo-VTON/tree/d57a40e616562e90733a1b7d45d3df8b5f92e24c) tại một commit cố định vào `.venvs/deco`. Không cần CatVTON, SCHP hay Detectron2 cho cặp mặc định. Tác giả cấp phép [CC BY-NC-SA 4.0 cho mã và CC BY-NC 4.0 cho trọng số](https://github.com/Levinna/DeCo-VTON#-license). Kiểm tra điều kiện phi thương mại trước khi sử dụng.
+The integration installs a [pinned revision of the official code](https://github.com/Levinna/DeCo-VTON/tree/d57a40e616562e90733a1b7d45d3df8b5f92e24c) in `.venvs/deco`. The default model pair works without CatVTON, SCHP, or Detectron2. The authors license [the code under CC BY-NC-SA 4.0 and the weights under CC BY-NC 4.0](https://github.com/Levinna/DeCo-VTON#-license). Review the noncommercial terms before use.
 
-Trong mục **Sinh ảnh**, mặc định `auto` chọn checkpoint theo loại trang phục. Với áo thuộc DressCode, chọn `dresscode` và OOT mode `dc` để dùng đúng bộ dữ liệu.
+Under **Image generation**, `auto` selects the checkpoint by garment type. For DressCode tops, choose `dresscode` and set **OOT mode** to `dc` so both models use the same dataset.
 
-| Loại | DeCo-VTON khi chọn auto | OOT khi chọn auto |
+| Garment type | DeCo-VTON on `auto` | OOT on `auto` |
 |---|---|---|
 | `upper` | VITON-HD | hd |
 | `lower`, `overall` | DressCode | dc |
 
-- DeCo-VTON mặc định dùng ảnh 768×1024, DDIM, 50 bước, CFG 2.5 và ghép lại nền gốc theo mask làm mờ biên. Đổi chiều cao sang 512 để thử 384×512. OOT vẫn xuất 768×1024. Nên dùng 1024 để so sánh ở cùng kích thước.
-- Nếu để trống mask, OOT chạy trước và lưu mask nhị phân từ bước phân vùng người. DeCo-VTON nhận ảnh người gốc, trang phục và mask đó. Ảnh sinh bởi OOT không được dùng làm đầu vào cho DeCo-VTON. Hai bộ sinh có thể cùng bị ảnh hưởng nếu phân vùng sai.
-- Có thể cung cấp PNG xám khớp với ảnh người. Trắng là vùng cần thử đồ, đen là vùng giữ lại. Hỗ trợ cả 0/1 và 0/255. Mask tải lên chỉ áp dụng cho DeCo-VTON. Nên dùng agnostic mask chuẩn của bộ dữ liệu khi đối chiếu bài báo. Kiểm tra `deco_mask.png` và `tryon.decovton_meta` trong phiên sinh mới để biết nguồn mask, checkpoint và seed thực tế.
-- Worker tự lấy UNet từ [levinna/DeCo-VTON](https://huggingface.co/levinna/DeCo-VTON), VAE từ [stabilityai/sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse) và scheduler từ [stable-diffusion-v1-5/stable-diffusion-inpainting](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-inpainting). Lần chạy đầu cần mạng hoặc checkpoint cục bộ.
+- By default, DeCo-VTON uses 768×1024 images, DDIM, 50 steps, and CFG 2.5. It blends the original background back in using a mask with softened edges. Set the height to 512 to try 384×512. OOT still outputs 768×1024, so use 1024 for a comparison at the same size.
+- If you leave the mask blank, OOT runs first and saves a binary mask from human parsing. DeCo-VTON receives the original person photo, the garment, and that mask. The generated OOT image stays separate. A parsing error can affect both candidates.
+- You can upload a grayscale PNG aligned with the person photo. White marks the area to change and black marks the area to preserve. Both 0/1 and 0/255 masks work. Only DeCo-VTON uses the uploaded mask. To compare results with the paper, use the dataset's standard agnostic mask. Check `deco_mask.png` and `tryon.decovton_meta` in a fresh run for the mask source, checkpoint, and actual seed.
+- The worker downloads the UNet from [levinna/DeCo-VTON](https://huggingface.co/levinna/DeCo-VTON), the VAE from [stabilityai/sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse), and the scheduler from [stable-diffusion-v1-5/stable-diffusion-inpainting](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-inpainting). The first run requires network access or local checkpoints.
 
-### Chạy riêng khi đã có mask
+### Run DeCo-VTON alone with an existing mask
 
-Sau bước `setup.sh cpu` trên máy GPU, chỉ cần cài thêm worker DeCo-VTON. Thay ba đường dẫn đầu vào bằng ảnh của bạn. Lệnh này không gọi OOT, Gemini hay Qwen.
+After `setup.sh cpu` on a GPU machine, install only the additional DeCo-VTON worker. Replace the three input paths with your own images. This command runs without OOT, Gemini, or Qwen.
 
 ```bash
 bash scripts/setup.sh deco
@@ -45,37 +53,39 @@ bash scripts/run.sh scripts/check_gpu.py deco
 bash scripts/run.sh scripts/try_deco.py P.png G.png mask.png --cloth-type upper --resolution 1024 --output outputs/deco.png
 ```
 
-Để chạy offline, đặt các biến sau trước khi khởi động. Ví dụ này dùng VITON-HD 1024. Với checkpoint khác, thay tên thư mục con bằng `VITON-HD-512`, `DressCode-512` hoặc `DressCode-1024`.
+To run offline, set the following variables before starting the app. This example uses VITON-HD 1024. For other checkpoints, use the corresponding subdirectory `VITON-HD-512`, `DressCode-512`, or `DressCode-1024`.
 
 ```bash
-export DECOVTON_MODEL_DIR=/models/DeCo-VTON      # chứa VITON-HD-1024/unet/
-export DECOVTON_VAE=/models/sd-vae-ft-mse       # chứa config.json và trọng số VAE
-export DECOVTON_SCHEDULER=/models/sd-inpainting  # chứa scheduler/scheduler_config.json
-export HF_HUB_OFFLINE=1                         # áp dụng cho mọi worker Hugging Face
+export DECOVTON_MODEL_DIR=/models/DeCo-VTON      # Contains VITON-HD-1024/unet/
+export DECOVTON_VAE=/models/sd-vae-ft-mse        # Contains config.json and the VAE weights
+export DECOVTON_SCHEDULER=/models/sd-inpainting  # Contains scheduler/scheduler_config.json
+export HF_HUB_OFFLINE=1                         # Applies to all Hugging Face workers
 ```
 
-Muốn kiểm tra trên CPU sau khi cài UI, dùng lệnh dưới đây. Script tạo UNet và VAE nhỏ với trọng số ngẫu nhiên, chạy pipeline chính thức trên hai kích thước, kiểm tra seed và nền rồi dọn file tạm. Kết quả chỉ kiểm chứng đường chạy. Khi chuyển sang máy GPU, chạy lại `bash scripts/setup.sh deco` với bản CUDA phù hợp.
+For a CPU check after installing the UI, run the commands below. The script creates a small UNet and VAE with random weights, runs the official pipeline at both sizes, checks seed behavior and background preservation, and removes temporary files. This verifies the execution path only. When switching to a GPU, rerun `bash scripts/setup.sh deco` with the appropriate CUDA build.
 
 ```bash
 DECO_TORCH_BACKEND=cpu bash scripts/setup.sh deco
 bash scripts/run.sh scripts/smoke_deco.py
 ```
 
-## Môi trường và GPU
+## Worker environments and GPU setup
 
-Mỗi worker chạy bằng `python -I`, nhận đường dẫn và tham số JSON. Mã nguồn của CatVTON và OOTDiffusion chỉ được thêm vào đường dẫn import của worker tương ứng. Không cài chung các file requirements. Dùng `CRAFTO_ENVS` để đổi thư mục mặc định `.venvs`. Nếu dùng môi trường đã có, đặt biến bên dưới thành đường dẫn tuyệt đối đến Python của từng môi trường. Biến đặt sẵn được ưu tiên.
+Each worker runs under `python -I` and receives file paths and parameters as JSON. Only the corresponding worker adds the CatVTON or OOTDiffusion source tree to its import path. Install each requirements file in its own environment. Set `CRAFTO_ENVS` to change the default `.venvs` directory. To use an existing worker environment, set its override below to the absolute path of its Python interpreter. Explicit overrides take priority.
 
-| Thành phần | Python | Gói chính | Biến ghi đè |
+The table describes the environments created by `scripts/setup.sh`.
+
+| Component | Python | Main packages | Interpreter override |
 |---|---|---|---|
-| UI, Manager, Gemini | 3.12 | Gradio 5, google-genai | chạy bằng .venvs/ui/bin/python |
-| Pose và Hands | 3.12 | MediaPipe 0.10.21, NumPy 1, OpenCV contrib | POSE_ENV_PYTHON |
-| Phụ kiện | 3.12 | Ultralytics 8.4.240, Torch CPU, OpenCV | YOLO_ENV_PYTHON |
+| UI, Manager, Gemini | 3.12 | Gradio 5, google-genai | Run with `.venvs/ui/bin/python` |
+| Pose and hands | 3.12 | MediaPipe 0.10.21, NumPy 1, OpenCV contrib | POSE_ENV_PYTHON |
+| Accessories | 3.12 | Ultralytics 8.4.240, Torch CPU, OpenCV | YOLO_ENV_PYTHON |
 | DeCo-VTON | 3.12 | Torch 2.8, Diffusers 0.35.1, Transformers 4.46.3 | DECOVTON_ENV_PYTHON |
-| CatVTON (tuỳ chọn) | 3.11 | Torch 2.4, Diffusers 0.25, Hub 0.25 | CATVTON_ENV_PYTHON |
+| CatVTON (optional) | 3.11 | Torch 2.4, Diffusers 0.25, Hub 0.25 | CATVTON_ENV_PYTHON |
 | OOTDiffusion | 3.11 | Torch 2.4, Diffusers 0.24, ONNX Runtime 1.22.1 | OOT_ENV_PYTHON |
 | Qwen Image Edit | 3.11 | Torch 2.8, Diffusers 0.35.2, bitsandbytes | HAND_ENV_PYTHON |
 
-Trên máy NVIDIA hỗ trợ BF16, chạy thêm các lệnh sau khi chuẩn bị mã nguồn và checkpoint. Không cần nạp GPU để chạy lại đánh giá offline.
+On an NVIDIA GPU with BF16 support, prepare the source trees and checkpoints, then run the following commands. Offline evaluation replay runs without a GPU.
 
 ```bash
 bash scripts/setup.sh gpu
@@ -85,46 +95,77 @@ bash scripts/run.sh scripts/check_gpu.py
 bash scripts/run.sh
 ```
 
-- `setup.sh gpu` cài ba môi trường `deco`, `oot`, `edit`. DeCo-VTON mặc định dùng Torch cu128, có thể chọn `DECO_TORCH_BACKEND=cu126` hoặc `cu129` theo driver. Môi trường riêng giúp tách phiên bản thư viện, các worker vẫn dùng chung driver NVIDIA và VRAM.
-- Chỉ khi muốn đối chứng CatVTON, chạy `bash scripts/setup.sh cat`, đặt `CATVTON_REPO_ROOT` đến thư mục mã nguồn rồi chạy `bash scripts/run.sh scripts/check_gpu.py cat`. CatVTON cần bản mã nguồn tương thích có `model/pipeline.py`, `model/cloth_masker.py` và `utils.py`. URL GitHub Zheng-Chong/CatVTON trong notebook cũ trả về 404 khi kiểm tra. Dùng bản lưu tin cậy của nhóm. Worker tải `zhengchong/CatVTON` và mô hình nền `booksforcharlie/stable-diffusion-inpainting` qua Hugging Face.
-- [OOTDiffusion](https://github.com/levihsu/OOTDiffusion/tree/13ef0faba266cdde9febc8ad39be2395bbb89d9c) dùng thư mục **run**, với trọng số `levihsu/OOTDiffusion` ở gốc dự án OOT và `openai/clip-vit-large-patch14` trong `checkpoints/clip-vit-large-patch14`. Notebook có ô tải. Dùng HD cho áo trên và DC cho các loại khác. ONNX Runtime 1.16.2 của cấu hình cũ lỗi nạp thư viện trên máy Linux thử nghiệm. Bản 1.22.1 chạy được bước import.
-- `HAND_EDIT_MODEL` mặc định là `ovedrive/qwen-image-edit-4bit`. Đặt `CRAFTO_LOW_VRAM=1` để bật VAE tiling cho DeCo-VTON và giải phóng worker GPU sau mỗi tác vụ, đổi lại phải nạp lại mô hình. Mặc định giữ tiến trình để dùng lại. `CRAFTO_WORKER_TIMEOUT` mặc định 900 giây, gồm cả tải trọng số. Dùng `CRAFTO_DEVICE` cho DeCo-VTON/CatVTON/Qwen, `OOT_DEVICE_ID` cho OOT. YOLOE mặc định dùng CPU.
-- `scripts/check_gpu.py` có thể nhận tên riêng như `oot edit`. Công cụ kiểm tra import và CUDA, chưa kiểm tra trọng số hay khả năng sinh ảnh. Kiểm tra dung lượng ổ đĩa, VRAM, quyền truy cập và giấy phép từng mô hình trước khi chạy.
-- Đặt `GEMINI_API_KEY` qua trình quản lý secret, hoặc `GEMINI_KEY_FILE` trỏ đến file JSON ngoài repo có trường `api_key`. Tuỳ chỉnh `GEMINI_MODEL` và `LLM_MODEL` theo tài khoản. Chỉ đọc khoá khi gọi S2. Thiếu khoá, lỗi API hoặc kế hoạch không hợp lệ sẽ giữ ảnh trước và báo cần xem lại.
-- **Quyền riêng tư**. S2 gửi ảnh người, trang phục, ảnh hiện tại và ý định tới Gemini. Các baseline VLM cũng gửi ảnh. Chỉ dùng ảnh có sự đồng ý phù hợp. Ảnh, mask, prompt và báo cáo lưu trên ổ đĩa cho tới khi được xoá. Mặc định chỉ lắng nghe cục bộ. Tránh mở `--share` cho dịch vụ có thể dùng khoá hoặc GPU của bạn.
+- `setup.sh gpu` installs the `deco`, `oot`, and `edit` environments. DeCo-VTON uses Torch `cu128` by default. Set `DECO_TORCH_BACKEND=cu126` or `cu129` as appropriate for your driver. Each worker has its own library versions. All GPU workers share the NVIDIA driver and VRAM.
+- To compare against CatVTON, run `bash scripts/setup.sh cat`, point `CATVTON_REPO_ROOT` to the source directory, and run `bash scripts/run.sh scripts/check_gpu.py cat`. Use a compatible source tree containing `model/pipeline.py`, `model/cloth_masker.py`, and `utils.py`. The old notebook's Zheng-Chong/CatVTON GitHub URL returned 404 when checked. Use a trusted archive from your team. The worker downloads `zhengchong/CatVTON` and the `booksforcharlie/stable-diffusion-inpainting` base model from Hugging Face.
+- Point `OOT_REPO_ROOT` to the **run** directory in [OOTDiffusion](https://github.com/levihsu/OOTDiffusion/tree/13ef0faba266cdde9febc8ad39be2395bbb89d9c). Download `levihsu/OOTDiffusion` into the OOT project root and `openai/clip-vit-large-patch14` into `checkpoints/clip-vit-large-patch14`. The notebook includes a download cell. Use HD for tops and DC for the other garment types. The previous ONNX Runtime 1.16.2 failed to load on the Linux test machine. Version 1.22.1 passed the import check.
+- `HAND_EDIT_MODEL` defaults to `ovedrive/qwen-image-edit-4bit`. Workers stay loaded by default. Set `CRAFTO_LOW_VRAM=1` to enable VAE tiling in DeCo-VTON and release GPU workers after each task. This saves memory at the cost of reloading the models. `CRAFTO_WORKER_TIMEOUT` defaults to 900 seconds, including weight downloads. Use `CRAFTO_DEVICE` for DeCo-VTON, CatVTON, and Qwen, and `OOT_DEVICE_ID` for OOT. YOLOE runs on CPU by default.
+- `scripts/check_gpu.py` accepts worker names such as `oot edit`. It checks imports and CUDA availability. Verify the weights and image generation separately. Check disk space, VRAM, access permissions, and model licenses before running.
+- Set `GEMINI_API_KEY` through a secret manager or point `GEMINI_KEY_FILE` to a JSON file outside the repository with an `api_key` field. Set `GEMINI_MODEL` and `LLM_MODEL` according to your account access. The app reads the key when S2 makes a request. A missing key, API error, or invalid plan keeps the previous image and flags the result for review.
 
-## Quyết định và ngưỡng
+### Privacy and public access
 
-Các giá trị khởi tạo nằm ở `agents/signals.py`. Cần hiệu chỉnh bằng validation độc lập trước khi báo cáo kết quả.
+S2 sends the person photo, garment image, current result, and edit request to Gemini. VLM baselines also send images. Use photos with appropriate consent. Images, masks, prompts, and reports remain on disk until deleted. The app listens locally by default. A public `--share` link can allow others to use your GPU and API credits. Restrict access before sharing.
 
-1. Trừ trung điểm hông, chia độ dài từ hông đến trung điểm vai, tính cosine trên giao các mốc có visibility ≥ 0,50. Thiếu mốc neo hoặc thân dài bằng 0 trả về null. Chọn điểm cao hơn, hoà ưu tiên ứng viên thứ nhất (mặc định DeCo-VTON). Δ là chênh lệch tuyệt đối. Nếu thiếu một điểm, Δ là null và Manager đánh dấu nghi ngờ.
-2. Ghép tay theo khoảng cách cổ tay. Worker đọc `hand_presence_score` từ đồ thị CPU của MediaPipe 0.10.21, ghép với 21 mốc theo timestamp của từng tay. Điểm này đo độ tin cậy có tay trong vùng ảnh. Không dùng điểm phân loại trái/phải. Với mỗi cặp, lấy `q = max(1 − min(p_gốc, p_mới), độ_lệch_đốt)`. Độ lệch là giá trị lớn nhất của `|a − b| / max(a, b)` trên 15 tỉ lệ độ dài đốt 3D đã chuẩn hoá theo từng ngón. Đốt có cả hai tỉ lệ bằng 0 được đánh dấu nghi ngờ tối đa. Tay không ghép được, thiếu điểm hiện diện hoặc thiếu mốc có q = 1.
-   - Đối chiếu với Pose trên ảnh hiện tại. Mỗi bên cần cổ tay và ít nhất một mốc ngón nằm trong khung, đạt ngưỡng visibility. Nếu số tay này vượt số tay Hands nhận được, ghi `missing_landmarks` và đặt `max_q = 1` để yêu cầu kiểm tra.
-   - Nếu cả hai ảnh đều không phát hiện tay và Pose cũng không cho thấy tay trong khung, `max_q = null` (thiếu bằng chứng). Trường hợp này không tự kích hoạt S2. Điểm q chỉ dùng để sàng lọc. Khi lên S2, Gemini xem ảnh để phân biệt biến dạng với che khuất tự nhiên. Planner chỉ được dùng `hand_edit` nếu VLM trả về `distorted=true`.
-3. YOLOE-26L xét ring, watch, bracelet, necklace. Ghi số lượng, confidence và IoU của hợp mask từng lớp so với ảnh gốc sau resize. Chỉ tự dán khi mọi detection gốc của lớp đạt 0,60, đích không thấy ở ngưỡng 0,15 và có mask. Nếu chỉ mất một trong nhiều món, độ tin cậy ở vùng giữa hai ngưỡng, hoặc vùng quanh mask thay đổi nhiều, S2 xem xét. Phép thử che khuất dùng sai khác tuyệt đối trung bình trên từng kênh RGB ngoài mask trong hộp mở rộng, ngưỡng 35/255. Đây là heuristic, có thể bỏ sót che khuất hoặc sai lệch vị trí. Không tự dán trước khi xem xét ý định người dùng.
-4. Chuyển S2 khi pose < 0,95, Δ < 0,005, thiếu điểm, q > 0,45, phụ kiện mơ hồ hoặc có yêu cầu chưa xác nhận. Sau sửa, kiểm lại ảnh mới bằng S1 và tính lại pose. Δ chỉ xét lúc chọn ứng viên vì cặp ban đầu không đổi. Không dán lại món VLM xác định bị che. Nếu S2 xác nhận ảnh hiện tại đã đạt và không sửa, vòng lặp dừng. Một lệnh sửa không chứng minh ý định đã được đáp ứng. Nên chọn K ≥ 2 để còn lượt xác nhận sau sửa.
-5. K chặn số vòng S2, kể cả lượt gặp lỗi. Mỗi vòng có thể gồm VLM, Planner và sửa bằng Qwen hoặc mask. Bộ đếm API tính riêng số lần gọi SDK, kể cả thử lại. **Luôn S2** bắt buộc vào vòng đầu khi K > 0 rồi kiểm lại bằng S1. Đây là đối chứng cùng kiến trúc mới, không tái hiện nguyên trạng Manager LLM cũ. **Chỉ S1** và K=0 không gọi API. Nếu còn tín hiệu khi hết ngân sách, báo cáo có `needs_review=true`.
+## Decisions and thresholds
 
-## Thí nghiệm dùng chung ứng viên
+`agents/signals.py` defines the initial thresholds. Calibrate them on an independent validation set before reporting results.
 
-Sau khi đổi YOLOE hoặc cách chấm tay, chạy lại `collect` trên các ứng viên đã lưu. Replay chỉ dùng tín hiệu có sẵn. `report.json` ghi tên checkpoint phụ kiện và phiên bản chấm tay trong `models` để tránh trộn dữ liệu trước và sau khi nâng cấp.
+### Pose and candidate selection
 
-Chuẩn bị JSONL, mỗi dòng một mẫu. Chỉ dùng một trong hai khoá `decovton` hoặc `catvton` cùng với `oot`. Với ảnh đã sinh, đặt đúng `deco_dataset` và `deco_resolution` của lần sinh. Báo cáo CatVTON cũ vẫn đọc được. Không trộn hai loại bộ sinh trong một lần replay. Tách riêng validation và test, paired và unpaired, từng bộ dữ liệu. Nhãn `needs_fix` tuỳ chọn áp dụng cho ảnh sau S1, do người hoặc giám khảo độc lập cung cấp.
+Center each pose on the hip midpoint and normalize by the distance from the hip midpoint to the shoulder midpoint. Compute cosine similarity using landmarks visible in both images at a visibility threshold of 0.50. Missing anchors or a zero-length torso yield `null`. The higher score wins. Ties favor the primary candidate, DeCo-VTON by default. The absolute score gap is Δ. If either score is missing, Δ is `null` and the manager flags the selection for review.
+
+### Hand checks
+
+Match hands by wrist distance. The worker reads `hand_presence_score` from the MediaPipe 0.10.21 CPU graph and pairs the score with each hand's 21 landmarks by timestamp. This score estimates whether a hand is present in the region. Handedness classification plays no role in the score.
+
+For each pair, compute `q = max(1 − min(p_original, p_current), ratio_deviation)`. Normalize three 3D bone lengths within each finger, then take the largest `|a − b| / max(a, b)` across the 15 resulting ratios. If both ratios for a bone are zero, its deviation is 1. An unmatched hand, missing presence score, or incomplete landmarks give that hand `q = 1`.
+
+- Cross-check the current image against Pose. A hand counts as visible if its wrist and at least one finger landmark are in frame and meet the visibility threshold. If Pose indicates more visible hands than Hands detected, the report records `missing_landmarks` and sets `max_q = 1` to trigger review.
+- If neither image has a hand detection and Pose shows no visible hand in the current image, `max_q = null`. This lack of evidence alone does not trigger S2. The score is a screening signal. In S2, Gemini checks the image to distinguish visible distortion from natural occlusion. The planner can use `hand_edit` only when the VLM returns `distorted=true`.
+
+### Accessory checks
+
+YOLOE-26L checks for rings, watches, bracelets, and necklaces. For each class it records counts, confidence scores, and the intersection over union of the combined masks after resizing. Automatic restoration requires all original detections of that class to score at least 0.60, no target detection at 0.15, and available masks. A pending user request defers automatic restoration.
+
+S2 reviews partial losses, intermediate confidence, or substantial changes around a mask. The occlusion check measures the mean absolute difference in each RGB channel outside the mask in an expanded bounding box. A channel difference above 35 on a 0–255 scale flags a change. This heuristic can miss occlusions or alignment errors.
+
+### When S2 runs
+
+Adaptive mode routes a case to S2 when pose similarity falls below 0.95, Δ falls below 0.005, a score is missing, `max_q` exceeds 0.45, an accessory is ambiguous, or an edit request remains unverified. After an edit, S1 checks the new image and recomputes pose similarity. Δ only affects the initial selection because the original pair stays the same. The manager skips restoration of items the VLM identifies as occluded.
+
+If S2 confirms the current image and requests no edits, the loop stops. An edit alone does not establish that the request was fulfilled. Choose `K ≥ 2` to allow a verification round after an edit.
+
+The budget K limits S2 rounds, including failed attempts. Each round can include a VLM review, a planning step, and edits using Qwen or masks. API counters track SDK calls separately, including retries.
+
+- **Always use S2** forces the first S2 round when `K > 0`. S1 checks the result of any edits. This baseline uses the current architecture and does not reproduce the old LLM manager.
+- **S1 only** or `K = 0` skips API calls. If issues remain when the budget runs out, the report sets `needs_review=true`.
+
+## Experiments with shared candidates
+
+After changing YOLOE or the hand scoring method, rerun `collect` on the saved candidates. Replay uses the recorded signals. The `models` section of `report.json` records the accessory checkpoint and hand scoring version so that results from different versions stay separate.
+
+Create a JSONL file with one sample per line. Supply `oot` and exactly one of `decovton` or `catvton`. For existing DeCo-VTON images, set `deco_dataset` and `deco_resolution` to the values used during generation. Older CatVTON reports remain readable. Keep primary models, datasets, validation and test splits, and paired and unpaired samples in separate replays. The optional `needs_fix` label describes the image after S1 and should come from a human or independent judge.
 
 ```json
 {"id":"001","person":"P.png","cloth":"G.png","decovton":"deco.png","deco_dataset":"vitonhd","deco_resolution":1024,"oot":"oot.png","cloth_type":"upper","split":"validation","needs_fix":true}
 ```
 
 ```bash
-# Có gọi API và có thể gọi Qwen. Lưu kết quả S1 và luôn S2, K=1.
+# Save S1 and Always use S2 results with K=1. This calls the API and may run Qwen.
 bash scripts/run.sh evaluate.py collect samples.jsonl --output outputs/pairs.jsonl
-# Chỉ đọc file, không gọi API hay GPU.
+# Replay reads saved files and requires neither API calls nor a GPU.
 bash scripts/run.sh evaluate.py replay outputs/pairs.jsonl --pose .93 .95 --delta .005 .01 --hand .4 .5 --seed 42 --output outputs/grid.jsonl
 ```
 
-Replay so sánh S1, luôn S2, thích nghi, ngẫu nhiên cùng số ảnh chuyển và Oracle nếu đủ nhãn. Ghi tỉ lệ chuyển, chi phí API, thời gian trung vị/p95 ước lượng và precision/recall khi có nhãn. Chạy một bộ ngưỡng để xuất danh sách ảnh đã chọn. Nếu thêm `quality_s1` và `quality_s2` cho từng dòng trong pairs.jsonl (điểm từng ảnh, cao hơn tốt hơn), công cụ đánh dấu Pareto theo điểm trung bình và số lần gọi API. Tuỳ chọn `--bootstrap 1000` tính khoảng 95% cho điểm trung bình. Không dùng phép trung bình này cho FID/KID. Chi phí đo trên ứng viên có sẵn không gồm sinh ảnh. Cần chạy thật khi đổi ngưỡng làm thay đổi ảnh S1, khi K > 1 hoặc khi đo độ trễ triển khai.
+Replay compares S1 only, Always use S2, Adaptive, and a random policy that routes the same number of samples as Adaptive. With complete labels, it also includes an oracle and reports precision and recall. Other metrics include the routing rate, API usage, and estimated median and p95 latency. Use one threshold configuration to export the list of selected images.
 
-Các đối chứng bổ sung dùng cùng một `report.json`. Mỗi lệnh ghi vào thư mục riêng bên cạnh báo cáo. Dùng đường dẫn thực của lần chạy, không nhận báo cáo từ nguồn không tin cậy.
+Add `quality_s1` and `quality_s2` to every row in `pairs.jsonl` to identify Pareto-efficient combinations of mean quality and API calls. Use per-image scores where higher is better. `--bootstrap 1000` estimates a 95% confidence interval for mean quality. FID and KID require separate evaluation at the dataset level.
+
+Measurements on saved candidates exclude image generation. Rerun the pipeline when thresholds change the S1 image, when `K > 1`, or when measuring deployment latency.
+
+### Additional baselines
+
+Set `REPORT` to a trusted run's `report.json` path. Each command writes to a separate directory next to the same report.
 
 ```bash
 bash scripts/run.sh baselines.py best_of_two "$REPORT"
@@ -134,4 +175,9 @@ bash scripts/run.sh baselines.py judge_s1 "$REPORT"
 bash scripts/run.sh baselines.py judge_final "$REPORT"
 ```
 
-Best-of-two dùng Gemini chọn một ảnh, gate hỏi Gemini có cần dùng bản S2 đã lưu không, one_step gọi Qwen trên ảnh được chọn bằng pose. Hai lệnh judge yêu cầu `JUDGE_MODEL` khác mô hình nội bộ. Kiểm tra nhãn độc lập trước khi dùng làm Oracle. Các hàm này cần được xác minh với mô hình thật. Chưa tích hợp HandRefiner, HandCraft, IDM-VTON hoặc bộ tính FID/KID/SSIM/LPIPS. Chưa có kết quả nghiên cứu trên VITON-HD hay Dress Code.
+- `best_of_two` asks Gemini to choose a candidate.
+- `gate` asks Gemini whether to use the saved S2 result.
+- `one_step` runs Qwen on the candidate selected by pose similarity.
+- `judge_s1` and `judge_final` require a `JUDGE_MODEL` distinct from the models in the pipeline. Verify independent labels before using them for the oracle.
+
+These baselines still need validation with real models. HandRefiner, HandCraft, IDM-VTON, and FID/KID/SSIM/LPIPS evaluation are not integrated. The project has no research results to report for VITON-HD or Dress Code.

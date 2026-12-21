@@ -18,7 +18,9 @@ def collect(samples, directory):
     for sample in samples:
         models = [name for name in ("decovton", "catvton") if name in sample]
         if len(models) != 1:
-            raise ValueError("Mỗi mẫu phải có đúng một ảnh decovton hoặc catvton.")
+            raise ValueError(
+                "Each sample must include exactly one primary image, either decovton or catvton."
+            )
         primary = models[0]
         report = run_workflow(
             sample["person"],
@@ -57,7 +59,9 @@ def load_pairs(rows):
             or r["intent"]
             or r["status"] in ("s2_error", "missing_key")
         ):
-            raise ValueError(f"{item['id']}: cần kết quả luôn S2, K=1, không ý định, không lỗi.")
+            raise ValueError(
+                f"{item['id']}: expected a successful run in 'always' mode with K=1 and no edit request."
+            )
         inputs = report.get("inputs", {})
         config = (
             item.get("split"),
@@ -69,10 +73,12 @@ def load_pairs(rows):
             inputs.get("deco_resolution"),
         )
         if reference is not None and reference != config:
-            raise ValueError("Không trộn split, cấu hình mô hình, ngưỡng hoặc cách sinh ảnh.")
+            raise ValueError(
+                "Use the same split, model configuration, thresholds, and generation method for all samples."
+            )
         reference = config
         if "needs_fix" in item and type(item["needs_fix"]) is not bool:
-            raise ValueError("needs_fix phải là true/false")
+            raise ValueError("needs_fix must be true or false.")
         pairs.append((item, report))
     return pairs
 
@@ -145,7 +151,7 @@ def replay(pairs, grid, seed=42, bootstrap=0):
     random.Random(seed).shuffle(order)
     for params in grid:
         if set(params) - {"pose", "delta", "hand"}:
-            raise ValueError("Phải chạy lại S1 nếu thay đổi visibility hoặc ngưỡng phụ kiện.")
+            raise ValueError("Run S1 again after changing visibility or accessory thresholds.")
         t = replace(base, **params)
         chosen = [bool(reasons(s, t)) for s in signals]
         random_set = set(order[: sum(chosen)])
@@ -183,7 +189,7 @@ def main():
         if line.strip()
     ]
     if not samples or len({r["id"] for r in samples}) != len(samples):
-        parser.error("Cần ít nhất một mẫu và id không trùng nhau.")
+        parser.error("Provide at least one sample and use a unique ID for each sample.")
     if args.bootstrap < 0:
         parser.error("--bootstrap must be nonnegative")
     if args.action == "collect":

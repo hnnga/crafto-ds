@@ -29,9 +29,11 @@ def deco_preset(cloth_type, dataset, resolution):
     if dataset == "auto":
         dataset = "vitonhd" if cloth_type == "upper" else "dresscode"
     if dataset not in ("vitonhd", "dresscode") or resolution not in (512, 1024):
-        raise ValueError("DeCo-VTON hỗ trợ vitonhd/dresscode và độ phân giải 512 hoặc 1024.")
+        raise ValueError(
+            "DeCo-VTON supports vitonhd or dresscode at a height of 512 or 1024 pixels."
+        )
     if dataset == "vitonhd" and cloth_type != "upper":
-        raise ValueError("VITON-HD chỉ hỗ trợ áo. Chọn auto hoặc dresscode.")
+        raise ValueError("VITON-HD supports only tops. Choose auto or dresscode.")
     return dataset
 
 
@@ -41,7 +43,9 @@ def prepare_mask(source, destination):
     threshold = 1 if mask.getextrema()[1] == 1 else 128
     mask = mask.point(lambda x: 255 if x >= threshold else 0)
     if mask.getextrema() != (0, 255):
-        raise ValueError("Mask DeCo-VTON cần cả vùng trắng thử đồ và vùng đen giữ nguyên.")
+        raise ValueError(
+            "The DeCo-VTON mask must have white areas to change and black areas to preserve."
+        )
     mask.save(destination)
 
 
@@ -72,7 +76,7 @@ def run_deco(person, cloth, mask, output, *, dataset, resolution, device, steps,
 def run_cat(paths, cloth_type, device, steps, cfg, seed):
     cat = Path(os.getenv("CATVTON_REPO_ROOT", ".")).resolve()
     if not (cat / "model/pipeline.py").is_file():
-        raise ValueError("Kiểm tra CATVTON_REPO_ROOT hoặc chọn DeCo-VTON.")
+        raise ValueError("Check CATVTON_REPO_ROOT or choose DeCo-VTON.")
     return call(
         "cat",
         {
@@ -121,10 +125,14 @@ class TryonAgent(BaseAgent):
         if not reuse:
             oot = Path(os.getenv("OOT_REPO_ROOT", ".")).resolve()
             if not (oot / "utils_ootd.py").is_file():
-                raise ValueError("Kiểm tra OOT_REPO_ROOT (thư mục run), hoặc tải cả hai ứng viên.")
+                raise ValueError(
+                    "Point OOT_REPO_ROOT to the run directory or upload both candidate images."
+                )
             mode = ("hd" if cloth_type == "upper" else "dc") if oot_mode == "auto" else oot_mode
             if mode not in ("hd", "dc") or (mode == "hd" and cloth_type != "upper"):
-                raise ValueError("OOT mode hd chỉ hỗ trợ áo. Chọn auto hoặc dc cho quần, váy.")
+                raise ValueError(
+                    "OOT mode hd supports only tops. Choose auto or dc for bottoms and dresses."
+                )
             oot_job = {
                 "person": paths.person,
                 "cloth": paths.cloth,

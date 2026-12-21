@@ -139,7 +139,9 @@ class LocalVision:
     def restore(self, path, labels, output):
         """Reuse exact original masks. Never paste a label that is already detected."""
         if not labels or not set(labels) <= set(self.inspect(path)["accessories"]["restorable"]):
-            raise ValueError("Không đủ mask hoặc phụ kiện đã có trong ảnh đích.")
+            raise ValueError(
+                "A required mask is missing or the target image already contains the accessory."
+            )
         dst = Image.open(path).convert("RGB")
         src = Image.open(self.paths.person).convert("RGB").resize(dst.size)
         for d in self.detect(self.paths.person):

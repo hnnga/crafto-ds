@@ -11,12 +11,12 @@ from .utils import MissingKey
 
 MODES = ("adaptive", "s1", "always")
 REASONS = {
-    "pose": "pose thấp hoặc thiếu mốc",
-    "delta": "Δ nhỏ hoặc thiếu điểm",
-    "hand": "tay nghi ngờ",
-    "accessory": "phụ kiện chưa chắc chắn",
-    "intent": "ý định chưa xác nhận",
-    "always": "chế độ luôn S2",
+    "pose": "low pose similarity or missing landmarks",
+    "delta": "small score gap (Δ) or missing score",
+    "hand": "possible hand defect",
+    "accessory": "uncertain accessory detection",
+    "intent": "unverified edit request",
+    "always": "Always use S2 mode",
 }
 
 
@@ -28,7 +28,7 @@ class ManagerAgent(BaseAgent):
 
     def run(self, paths, selection, mode="adaptive", budget=1, intent=""):
         if mode not in MODES or not isinstance(budget, int) or budget < 0:
-            raise ValueError("Chế độ hoặc ngân sách S2 không hợp lệ.")
+            raise ValueError("Invalid mode or S2 budget.")
         intent = intent.strip()
         start = time.perf_counter()
         current = paths.selected
@@ -87,29 +87,29 @@ class ManagerAgent(BaseAgent):
             history.append(row)
             hand = signals["hand"]
             q = hand["max_q"]
-            summary = f"Kiểm tra {rounds} · " + (
-                "không đủ dữ liệu tay" if q is None else f"q tay = {q:.3f}"
+            summary = f"Check {rounds} · " + (
+                "insufficient hand data" if q is None else f"hand score q = {q:.3f}"
             )
             if hand["missing_landmarks"]:
-                summary += " · thiếu mốc tay trong khung hình"
+                summary += " · missing landmarks for a visible hand"
             if targets:
-                summary += " · đã dán " + ", ".join(targets)
+                summary += " · restored " + ", ".join(targets)
             if rounds == 0:
                 s1_image = current
                 s1_seconds = time.perf_counter() - start
             if not flags:
                 status = "accepted"
-                log("S1", summary + " · đạt ngưỡng, dừng", t)
+                log("S1", summary + " · all checks passed", t)
                 break
             why = ", ".join(REASONS[f] for f in flags)
             if mode == "s1" or rounds >= budget:
                 review = True
                 status = "s1_only" if mode == "s1" else "budget_exhausted"
-                stop = "chỉ S1" if mode == "s1" else "hết ngân sách"
-                log("S1", f"{summary} · {why} · {stop}, cần xem lại", t)
+                stop = "S1 only" if mode == "s1" else "S2 budget exhausted"
+                log("S1", f"{summary} · {why} · {stop} · review required", t)
                 break
 
-            log("S1", f"{summary} · chuyển S2 vì {why}", t)
+            log("S1", f"{summary} · Escalating to S2 · {why}", t)
             rounds += 1
             t = time.perf_counter()
             stage = "VLM"
@@ -130,7 +130,9 @@ class ManagerAgent(BaseAgent):
                     status = "unresolved" if review else "confirmed"
                     log(
                         "S2",
-                        "Chưa giải quyết, cần xem lại" if review else "Đã xác nhận, giữ nguyên",
+                        "Unresolved · review required"
+                        if review
+                        else "Confirmed · no changes needed",
                         time.perf_counter(),
                     )
                     break
@@ -138,7 +140,7 @@ class ManagerAgent(BaseAgent):
                 execution = self.executor.run(plan, current, paths, rounds)
                 row["execution"] = execution
                 current = execution["current_image"]
-                log("S2", "Thực thi · " + ", ".join(s["operator"] for s in plan["steps"]), t)
+                log("S2", "Applied · " + ", ".join(s["operator"] for s in plan["steps"]), t)
                 # A planned edit is not proof of intent satisfaction. Re-check on the new image.
             except Exception as exc:  # noqa: BLE001 - isolate provider errors from the demo
                 review = True
@@ -150,8 +152,8 @@ class ManagerAgent(BaseAgent):
                     row["error"]["code"] = exc.code
                     msg += f" (HTTP {exc.code})"
                 if stage == "Execution":
-                    msg += " · kiểm tra worker, GPU và bộ nhớ"
-                log("S2", msg + " · giữ ảnh trước, cần xem lại", t)
+                    msg += " · check the worker, GPU, and available memory"
+                log("S2", msg + " · kept the previous image · review required", t)
                 break
 
         shutil.copyfile(current, paths.final)

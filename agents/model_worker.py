@@ -74,7 +74,7 @@ def pose_worker():
     def infer(image_path):
         bgr = cv2.imread(image_path)
         if bgr is None:
-            raise ValueError(f"Không đọc được ảnh: {image_path}")
+            raise ValueError(f"Could not read the image at {image_path}.")
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         body = pose.process(rgb).pose_landmarks
         return {
@@ -94,7 +94,7 @@ def yolo_worker(model_path, labels, device):
     if weights.name == "yoloe-26l-seg.pt":
         for path in (weights, weights.with_name("mobileclip2_b.ts")):
             if not path.is_file():
-                raise FileNotFoundError(f"Thiếu {path}. Chạy bash scripts/setup.sh yolo.")
+                raise FileNotFoundError(f"Missing file {path}. Run bash scripts/setup.sh yolo.")
     os.chdir(weights.parent)
     model = YOLOE(model_path)
     model.set_classes(labels, model.get_text_pe(labels))
@@ -213,7 +213,9 @@ def deco_worker(device, dataset, resolution, model_dir, vae_repo, scheduler_repo
     dtype = torch.float32
     if device.type == "cuda":
         if not torch.cuda.is_available():
-            raise RuntimeError("DeCo-VTON chưa nhận CUDA. Kiểm tra scripts/check_gpu.py deco.")
+            raise RuntimeError(
+                "CUDA is unavailable to DeCo-VTON. Run bash scripts/run.sh scripts/check_gpu.py deco."
+            )
         torch.cuda.set_device(device.index or 0)
         dtype = (
             torch.bfloat16
@@ -226,7 +228,7 @@ def deco_worker(device, dataset, resolution, model_dir, vae_repo, scheduler_repo
     if model_dir:
         checkpoint = Path(model_dir) / Path(subfolder).parent
         if not (checkpoint / "unet/config.json").is_file():
-            raise ValueError(f"Thiếu {checkpoint}/unet/config.json. Kiểm tra DECOVTON_MODEL_DIR.")
+            raise ValueError(f"Missing {checkpoint}/unet/config.json. Check DECOVTON_MODEL_DIR.")
         source = {"base_model_path": str(checkpoint)}
     else:
         source = {"hf_repo": "levinna/DeCo-VTON", "subfolder": subfolder}
@@ -253,7 +255,9 @@ def deco_worker(device, dataset, resolution, model_dir, vae_repo, scheduler_repo
             region = image.convert("L")
         mask_t = mask_processor.preprocess(region, height=height, width=width)
         if mask_t.min() == mask_t.max():
-            raise ValueError("Mask DeCo-VTON cần cả vùng trắng thử đồ và vùng đen giữ nguyên.")
+            raise ValueError(
+                "The DeCo-VTON mask must have white areas to change and black areas to preserve."
+            )
         mask_t = mask_t.to(device, dtype)
         # Upstream stacks the masked person above the garment, then encodes each half.
         condition = torch.cat([rgb_tensor(original) * (mask_t < 0.5), rgb_tensor(garment)], dim=2)
@@ -333,7 +337,7 @@ def oot_worker(root, mode, device_id):
             if mask_output:
                 if mask.getextrema() != (0, 255):
                     raise ValueError(
-                        "OOT không tìm được vùng thử đồ. Kiểm tra ảnh và loại trang phục."
+                        "OOTDiffusion could not locate the garment region. Check the image and garment type."
                     )
                 mask.convert("L").save(mask_output)
             mask_gray = mask_gray.resize((768, 1024), Image.NEAREST)

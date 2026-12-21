@@ -16,7 +16,7 @@ def load_key():
                 data = data.get("api_key") or data.get("api_keys")
             key = data[0] if isinstance(data, list) and data else data
     if not isinstance(key, str) or not key.strip():
-        raise MissingKey("Chưa cấu hình GEMINI_API_KEY hoặc GEMINI_KEY_FILE.")
+        raise MissingKey("Set GEMINI_API_KEY or GEMINI_KEY_FILE to use S2.")
     return key.strip()
 
 

@@ -17,7 +17,9 @@ class Thresholds:
 
     def __post_init__(self):
         if not all(0 <= x <= 1 for x in asdict(self).values()) or self.low >= self.high:
-            raise ValueError("Ngưỡng phải thuộc [0, 1] và τa thấp < τa cao.")
+            raise ValueError(
+                "Thresholds must be in [0, 1]. The low accessory threshold must be below the high threshold."
+            )
 
 
 DEFAULT_THRESHOLDS = Thresholds()

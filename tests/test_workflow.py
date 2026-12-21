@@ -149,7 +149,7 @@ class Workflow(unittest.TestCase):
 
     def test_s1_only_and_zero_budget(self):
         for mode, budget in [("s1", 2), ("adaptive", 0), ("always", 0)]:
-            r = self.workflow(mode=mode, budget=budget, intent="Giữ đồng hồ")
+            r = self.workflow(mode=mode, budget=budget, intent="Keep the watch")
             self.assertTrue(r["needs_review"])
             self.assertFalse(self.api.inputs)
 
@@ -187,7 +187,7 @@ class Workflow(unittest.TestCase):
             assessment(True, False, occluded=["watch"], restore=["watch"]),
             {"steps": [{"operator": "accessory_restore", "labels": ["watch"]}]},
         )
-        r = self.workflow(intent="giữ đồng hồ")
+        r = self.workflow(intent="keep the watch")
         self.assertEqual(r["status"], "s2_error")
         self.assertFalse(r["iterations"][0]["pasted"])
 
@@ -207,7 +207,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(final.getpixel((0, 0)), (0, 0, 0))
 
     def test_intent_is_propagated_and_must_be_verified(self):
-        intent = "thêm túi xách, không sửa tay trái"
+        intent = "add a handbag and leave the left hand unchanged"
         for k, expected in [(1, "budget_exhausted"), (2, "confirmed")]:
             self.api = Responses(
                 assessment(True, False),
@@ -466,7 +466,7 @@ class Workflow(unittest.TestCase):
         with patch(
             "agents.execution_agents.edit_image", side_effect=RuntimeError("private details")
         ):
-            result = self.workflow(intent="thêm túi")
+            result = self.workflow(intent="add a bag")
         self.assertEqual(result["status"], "s2_error")
         self.assertTrue(result["needs_review"])
         self.assertNotIn("private details", json.dumps(result))

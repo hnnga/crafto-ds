@@ -57,7 +57,7 @@ def compare(method, report, api, output=None):
         }
     elif method in ("judge_s1", "judge_final"):
         if api.models["vlm"] in report["models"].values():
-            raise ValueError("Chọn giám khảo khác với các mô hình bên trong hệ thống.")
+            raise ValueError("Choose a judge model that the pipeline does not already use.")
         image = result["s1_image" if method == "judge_s1" else "final_image"]
         answer = api.ask("vlm", _JUDGE, {}, inputs + [image])
         if not all(type(answer[k]) is bool for k in ("hand_error", "needs_fix")):
@@ -92,7 +92,7 @@ if __name__ == "__main__":
     if args.method.startswith("judge"):
         model = os.getenv("JUDGE_MODEL")
         if not model:
-            parser.error("Cần đặt JUDGE_MODEL.")
+            parser.error("Set JUDGE_MODEL before running a judge baseline.")
     directory = args.report.parent / args.method
     directory.mkdir(exist_ok=False)
     data = compare(

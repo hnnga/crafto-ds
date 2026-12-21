@@ -26,9 +26,9 @@ def main():
     parser.add_argument("--seed", type=int, default=555)
     args = parser.parse_args()
     if args.output.exists():
-        parser.error(f"Đã có file {args.output}. Hãy chọn tên khác.")
+        parser.error(f"The file {args.output} already exists. Choose a different name.")
     if args.steps < 1 or args.steps > 1000:
-        parser.error("Số bước phải trong khoảng 1 đến 1000.")
+        parser.error("The number of steps must be between 1 and 1000.")
     dataset = deco_preset(args.cloth_type, args.dataset, args.resolution)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
