@@ -330,7 +330,7 @@ def run_integrated_workflow(
     )
 
 
-def compare_klein(cache, prompt, seed, include_masked=False):
+def compare_klein(cache, prompt, seed, include_masked=False, include_qwen=False):
     """Compare Klein variants locally on the last selected try-on."""
     import gradio as gr
 
@@ -354,16 +354,19 @@ def compare_klein(cache, prompt, seed, include_masked=False):
             int(seed),
             os.getenv("CRAFTO_DEVICE", "cuda"),
             standalone=False,
+            qwen_data=Path(os.getenv("CRAFTO_DATA", model.parent)) if include_qwen else None,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         raise gr.Error(
-            "Check the Klein worker and GPU logs. Masked mode also needs Pose and YOLOE."
+            "Check the editor workers and GPU logs. Masked mode also needs Pose and YOLOE."
         ) from exc
+    if include_masked or include_qwen:
+        results = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))["results"]
+        for result in results.values():
+            if result.get("status") in ("skipped", "failed"):
+                gr.Warning(result["reason"])
     if include_masked:
-        metrics = json.loads((folder / "metrics.json").read_text(encoding="utf-8"))
-        masked = metrics["results"]["klein_masked_ref"]
-        if masked.get("status") == "skipped":
-            gr.Warning("Masked reference skipped. " + masked["reason"])
+        return str(folder / "ablation.png")
     return str(folder / "comparison.png")
 
 
@@ -466,11 +469,16 @@ def build_ui():
                 with gr.Accordion("Compare Klein 4B reference modes", open=False):
                     gr.Markdown(
                         "Compare no reference, the full original photo and optionally a masked "
-                        "reference. All use the last selected try-on before mask restoration, "
-                        "with the same prompt and seed. No new try-on or Gemini calls."
+                        "reference. The ablation sheet shows the same masked edit before and "
+                        "after blending. All use the last selected try-on, prompt and seed. "
+                        "No new try-on or Gemini calls."
                     )
                     include_masked = gr.Checkbox(
                         label="Include masked reference and local blending", value=True
+                    )
+                    include_qwen = gr.Checkbox(
+                        label="Include Qwen Image Edit as a separate baseline (one extra edit)",
+                        value=False,
                     )
                     comparison_prompt = gr.Textbox(
                         label="Shared edit prompt",
@@ -484,7 +492,7 @@ def build_ui():
                     comparison_seed = gr.Slider(0, 2147483647, 555, step=1, label="Edit seed")
                     compare = gr.Button("Compare Klein versions")
                     comparison = gr.Image(
-                        label="Original · Before · Klein results",
+                        label="Original · Before · Edit comparison",
                         format="png",
                         interactive=False,
                     )
@@ -512,7 +520,7 @@ def build_ui():
         )
         compare.click(
             compare_klein,
-            inputs=[cache, comparison_prompt, comparison_seed, include_masked],
+            inputs=[cache, comparison_prompt, comparison_seed, include_masked, include_qwen],
             outputs=comparison,
             concurrency_limit=1,
             concurrency_id="tryon",

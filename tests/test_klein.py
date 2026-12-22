@@ -128,6 +128,30 @@ class KleinTrial(unittest.TestCase):
         with Image.open(path) as image:
             self.assertEqual(image.size, (480 * 4, 680))
 
+    def test_gradio_optional_qwen_runs_only_when_installed(self):
+        root = self.session.parent
+        (root / "model_index.json").write_text("{}")
+        with (
+            patch.dict(os.environ, KLEIN_MODEL_DIR=str(root), HAND_EDIT_MODEL=str(root / "qwen")),
+            patch("scripts.klein_trial.interpreter", return_value=sys.executable),
+            patch("scripts.klein_trial.call", side_effect=self.worker),
+            patch("gradio.Warning") as warning,
+            redirect_stdout(StringIO()),
+            patch("sys.stderr", new_callable=StringIO),
+        ):
+            args = ({"trial_session": str(self.session)}, "Restore watch", 555)
+            path = Path(compare_klein(*args, include_qwen=True))
+            warning.assert_called_once()
+            report = json.loads((path.parent / "metrics.json").read_text())
+            self.assertEqual(report["results"]["edit"]["status"], "skipped")
+            self.assertEqual(self.events, ["klein", "klein"])
+            (root / "qwen").mkdir()
+            (root / "qwen" / "model_index.json").write_text("{}")
+            second = Path(compare_klein(*args, include_qwen=True))
+            self.assertEqual(self.events[2:], ["klein", "klein", "edit"])
+            self.assertTrue((second.parent / "edit.png").is_file())
+            self.assertFalse((path.parent / "edit.png").exists())
+
     def test_klein_worker_conditions_on_target_first_and_resets_between_jobs(self):
         original = self.session / "person_input.png"
         Image.new("RGB", (128, 96), "green").save(original)

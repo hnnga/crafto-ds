@@ -7,7 +7,18 @@ if [[ $# -lt 1 || "$1" == --help ]]; then
     echo '  --ref   Compare Klein without and with person_input.png as a reference.'
     echo '  --masked-ref  Compare Klein without, with full and with masked reference.'
     echo '  --qwen  Include the original Qwen editor in the comparison.'
+    echo 'Offline export: bash scripts/klein.sh --export-ablation /path/to/outputs[/klein_ID]'
     exit 0
+fi
+if [[ "$1" == --export-ablation ]]; then
+    [[ $# == 2 ]] || { echo 'Pass one outputs/ or klein_ID directory.' >&2; exit 1; }
+    target=$(realpath -e "$2")
+    cd "$(dirname "$0")/.."
+    envs="${CRAFTO_ENVS:-$PWD/.venvs}"
+    if [[ -z "${CRAFTO_ENVS:-}" && -x ../compact/venvs/ui/bin/python ]]; then
+        envs=../compact/venvs
+    fi
+    exec "$envs/ui/bin/python" -I scripts/klein_ablation.py "$target"
 fi
 session=$(realpath -e "$1")
 shift

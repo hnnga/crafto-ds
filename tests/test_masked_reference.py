@@ -1,6 +1,8 @@
+import csv
 import json
+import sys
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,6 +14,7 @@ from PIL import Image, ImageChops
 from agents.execution_agents import ExecutionAgent, ExecutionFailure
 from agents.masked_reference import MaskedEdit, MaskUnavailable
 from agents.signals import DEFAULT_THRESHOLDS
+from scripts.klein_ablation import main as export_ablation
 from scripts.klein_trial import klein_models, trial
 
 
@@ -122,7 +125,11 @@ class MaskedReferenceTests(unittest.TestCase):
         def worker(kind, job, **settings):
             jobs.append(job)
             Image.new("RGB", (100, 120), "blue").save(job["output_path"])
-            return {"output_image": job["output_path"]}
+            return {
+                "output_image": job["output_path"],
+                "edit_seconds": 1,
+                "peak_allocated_mib": 100,
+            }
 
         models = klein_models("model", "revision", masked=True) + [
             ("edit", "qwen", 10, "Qwen", None)
@@ -148,3 +155,79 @@ class MaskedReferenceTests(unittest.TestCase):
         self.assertEqual(new["masking"]["raw_output"], jobs[2]["output_path"])
         with Image.open(folder / "comparison.png") as preview:
             self.assertEqual(preview.width, 6 * 480)
+        with Image.open(folder / "ablation.png") as sheet:
+            self.assertEqual(sheet.size, (1920, 1360))
+            self.assertEqual(sheet.getpixel((3 * 480 + 240, 356)), (0, 0, 255))  # Qwen
+            self.assertEqual(sheet.getpixel((2 * 480 + 200, 680 + 306)), (0, 0, 255))  # K2
+            self.assertEqual(sheet.getpixel((3 * 480 + 200, 680 + 306)), (255, 192, 203))  # K3
+        with (folder / "ablation.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([r["variant"] for r in rows], ["K0", "K1", "K2", "K3", "Q"])
+        self.assertEqual({r["status"] for r in rows}, {"ok"})
+        self.assertEqual(rows[2]["inference_id"], rows[3]["inference_id"])
+        self.assertEqual(len({r["inference_id"] for r in rows}), len(jobs))
+        self.assertEqual(sum(int(r["edit_seconds"] or 0) for r in rows), 4)
+        self.assertEqual(rows[2]["total_seconds"], "")
+        self.assertTrue(rows[3]["total_seconds"])
+
+    def test_raw_result_survives_rejected_blend_and_qwen_failure(self):
+        def worker(kind, job, **settings):
+            if kind == "edit":
+                raise RuntimeError("private details")
+            Image.new("RGB", (100, 120), "blue").save(job["output_path"])
+            return {"output_image": job["output_path"], "edit_seconds": 2}
+
+        models = klein_models("model", "revision", masked=True) + [
+            ("edit", "qwen", 10, "Qwen", None)
+        ]
+        with (
+            patch("scripts.klein_trial.LocalVision", return_value=self.vision),
+            patch("scripts.klein_trial.call", side_effect=worker),
+            patch.object(MaskedEdit, "finish", side_effect=MaskUnavailable("Invalid mask.")),
+            redirect_stdout(StringIO()),
+            redirect_stderr(StringIO()),
+        ):
+            folder = trial(self.session, models, "Restore gesture and watch", 555, "cpu")
+        with (folder / "ablation.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual([r["status"] for r in rows], ["ok", "ok", "ok", "skipped", "failed"])
+        self.assertEqual(rows[2]["image"], "klein_masked_ref_raw.png")
+        self.assertEqual(rows[2]["edit_seconds"], "2")
+        self.assertEqual(rows[3]["image"], "")
+        self.assertNotIn("private details", rows[4]["reason"])
+
+    def test_export_older_trials_keeps_partial_runs_separate_and_inputs_intact(self):
+        root = self.session.parent
+        for seed in (1, 2):
+            folder = root / f"klein_{seed}"
+            folder.mkdir()
+            report = {
+                "input": "/old/server/tryon/selected_best.png",
+                "seed": seed,
+                "prompt": f"=prompt{seed}",
+                "results": {"klein": {"output_image": "/old/server/klein.png"}},
+            }
+            if seed == 1:
+                Image.new("RGB", (100, 120), "blue").save(folder / "klein.png")
+            else:
+                report["results"]["klein_masked_ref"] = {"status": "skipped", "reason": "No hand."}
+            (folder / "metrics.json").write_text(json.dumps(report))
+        originals = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        with (
+            patch.object(sys, "argv", ["klein_ablation.py", str(root)]),
+            redirect_stdout(StringIO()),
+        ):
+            export_ablation()
+        self.assertTrue(all(p.read_bytes() == data for p, data in originals.items()))
+        with (root / "klein_ablation.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(rows[0]["status"], "ok")
+        self.assertEqual(rows[4]["status"], "not_recorded")
+        self.assertEqual(rows[5]["status"], "missing_file")
+        self.assertEqual(rows[7]["status"], "skipped")
+        self.assertEqual(rows[8]["reason"], "No hand.")
+        self.assertNotEqual(rows[0]["prompt_sha256"], rows[5]["prompt_sha256"])
+        self.assertNotIn("=prompt", (root / "klein_ablation.csv").read_text())
+        with Image.open(root / "klein_2" / "ablation.png") as sheet:
+            self.assertEqual(sheet.getpixel((480 + 240, 356)), (255, 192, 203))

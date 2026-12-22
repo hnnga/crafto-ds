@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,6 +20,7 @@ from agents.perception_agents import LocalVision
 from agents.signals import DEFAULT_THRESHOLDS
 from agents.workers import call, close_workers, interpreter
 from baselines import _ONE_STEP
+from scripts.klein_ablation import export_trial, preview
 
 REPO = "black-forest-labs/FLUX.2-klein-4B"
 # Skip the duplicate single-file release and example images.
@@ -66,17 +67,11 @@ def checkpoint(data):
     return model, info.sha
 
 
-def preview(images, output):
-    canvas = Image.new("RGB", (480 * len(images), 680), "white")
-    draw = ImageDraw.Draw(canvas)
-    for i, (name, path) in enumerate(images):
-        with Image.open(path) as image:
-            image.thumbnail((476, 640))
-            canvas.paste(
-                image, (i * 480 + (480 - image.width) // 2, 36 + (640 - image.height) // 2)
-            )
-        draw.text((i * 480 + 8, 6), name, fill="black", font_size=18)
-    canvas.save(output)
+def local_qwen(data):
+    qwen = Path(os.getenv("HAND_EDIT_MODEL", data / "qwen"))
+    if (qwen / "model_index.json").is_file() and shutil.which(interpreter("edit")):
+        return ("edit", qwen, EDIT_STEPS["qwen"], "Qwen Image Edit", None)
+    return None
 
 
 def klein_models(model, revision, *, with_reference=False, masked=False):
@@ -101,7 +96,7 @@ def klein_models(model, revision, *, with_reference=False, masked=False):
     return models
 
 
-def trial(session, models, prompt, seed, device, *, standalone=True):
+def trial(session, models, prompt, seed, device, *, standalone=True, qwen_data=None):
     source = session / "selected_best.png"
     original = session / "person_input.png"
     with_reference = any(key in ("klein_ref", "klein_masked_ref") for key, *_ in models)
@@ -114,6 +109,14 @@ def trial(session, models, prompt, seed, device, *, standalone=True):
     folder = Path(tempfile.mkdtemp(prefix="klein_", dir=session.parent))
     print(f"Output directory: {folder}", flush=True)
     report = {"input": str(source), "prompt": prompt, "seed": seed, "device": device, "results": {}}
+    if qwen_data is not None:
+        qwen = local_qwen(qwen_data)
+        if qwen:
+            models = [*models, qwen]
+        else:
+            reason = "Qwen skipped. Check the local HAND_EDIT_MODEL and edit environment."
+            report["results"]["edit"] = {"status": "skipped", "reason": reason}
+            print(reason, file=sys.stderr)
     for key, model, steps, title, revision in models:
         output = folder / f"{key}.png"
         job = {
@@ -127,6 +130,7 @@ def trial(session, models, prompt, seed, device, *, standalone=True):
         kind = EDIT_WORKERS.get(key, key)
         start = time.perf_counter()
         masked = None
+        result = {}
         try:
             if key == "klein_ref":
                 job["reference_path"] = str(original)
@@ -140,10 +144,15 @@ def trial(session, models, prompt, seed, device, *, standalone=True):
             if masked:
                 result.update(output_image=masked.finish(), masking=masked.details)
         except MaskUnavailable as exc:
-            report["results"][key] = {"status": "skipped", "reason": str(exc)}
-            (folder / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-            print(f"{title} skipped: {exc}", file=sys.stderr)
-            continue
+            # A failed final mask can still leave a valid raw edit for K2.
+            if masked:
+                result.pop("output_image", None)
+                result["masking"] = masked.details
+            result.update(status="skipped", reason=str(exc))
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            if key != "edit" or "klein_masked_ref" not in report["results"]:
+                raise
+            result = {"status": "failed", "reason": f"Qwen worker failed ({type(exc).__name__})."}
         finally:
             # In Gradio, respect the app's worker pool and CRAFTO_LOW_VRAM setting.
             if standalone:
@@ -155,17 +164,24 @@ def trial(session, models, prompt, seed, device, *, standalone=True):
             steps=steps,
             label=title,
         )
-        path = Path(result["output_image"])
-        with Image.open(path) as image:
-            result["size"] = list(image.size)
         if with_reference:
             result["reference_path"] = job.get("reference_path")
         report["results"][key] = result
+        if result.get("status") in ("skipped", "failed"):
+            (folder / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+            print(f"{title}: {result['reason']}", file=sys.stderr)
+            continue
+        path = Path(result["output_image"])
+        with Image.open(path) as image:
+            result["size"] = list(image.size)
         images.append((title, path))
         # Preserve completed variants even if a later edit fails.
         (folder / "metrics.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         preview(images, folder / "comparison.png")
         print(json.dumps(result, indent=2), flush=True)
+    if "klein_masked_ref" in report["results"]:
+        export_trial(folder, report)
+        print(f"Ablation: {folder / 'ablation.png'}", flush=True)
     return folder
 
 
@@ -209,13 +225,14 @@ def main():
         parser.error("Use cuda, or cpu with a local KLEIN_MODEL_DIR for offline tests.")
     model, revision = checkpoint(args.data)
     models = klein_models(model, revision, with_reference=args.ref, masked=args.masked_ref)
-    if args.qwen:
-        qwen = Path(os.getenv("HAND_EDIT_MODEL", args.data / "qwen"))
-        if not (qwen / "model_index.json").is_file() or not os.access(interpreter("edit"), os.X_OK):
-            print("Qwen skipped: local checkpoint or edit environment missing.", file=sys.stderr)
-        else:
-            models.append(("edit", qwen, EDIT_STEPS["qwen"], "Qwen Image Edit", None))
-    folder = trial(args.session, models, args.prompt, args.seed, device)
+    folder = trial(
+        args.session,
+        models,
+        args.prompt,
+        args.seed,
+        device,
+        qwen_data=args.data if args.qwen else None,
+    )
     print(f"Comparison: {folder / 'comparison.png'}")
 
 

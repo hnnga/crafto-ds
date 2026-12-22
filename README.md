@@ -159,7 +159,7 @@ The budget K limits S2 rounds, including failed attempts. Each round can include
 
 The [FLUX.2 Klein 4B](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) comparison runs locally on the selected try-on before mask restoration. It skips VTON generation and Gemini, leaving the original session unchanged.
 
-**In Gradio**, run CRAFTO-DS once (S1 only is sufficient), then open **Compare Klein 4B reference modes** below the JSON report. Leave **Include masked reference and local blending** checked for all three variants, or uncheck it for the original two. Set the shared prompt and seed and click **Compare Klein versions**. The comparison uses the saved inputs from that run, even if you change the uploads afterward. Install the Klein checkpoint first using the command below.
+**In Gradio**, run CRAFTO-DS once (S1 only is sufficient), then open **Compare Klein 4B reference modes** below the JSON report. Leave **Include masked reference and local blending** checked for all three variants, or uncheck it for the original two. Enable **Include Qwen Image Edit** for one additional baseline edit if Qwen is installed locally. Set the shared prompt and seed and click **Compare Klein versions**. The comparison uses the saved inputs from that run, even if you change the uploads afterward. Install the Klein checkpoint first using the command below.
 
 **In the terminal**, pass the saved session directory, which contains `selected_best.png` and `person_input.png`:
 
@@ -193,6 +193,32 @@ Each comparison writes new files in `outputs/klein_*/`:
 - `metrics.json` records the shared prompt and seed, each output size and the reference path for the reference trial. Compare `edit_seconds` (image I/O and inference) and `peak_allocated_mib` (peak PyTorch allocation). CLI `total_seconds` includes worker startup, shutdown and any masking work. Gradio may reuse the worker when low-VRAM mode is off.
 
 **For live S2**, choose **FLUX.2 Klein 4B**, **FLUX.2 Klein 4B + original photo** or **FLUX.2 Klein 4B + masked reference** under **S2 image editor**. Qwen remains the default. In reference modes, the current edit goes first and the reference second. Masked mode limits edits to hands, forearms and targeted accessories and excludes masks for protected items. Unsupported edits or missing regions keep the previous image for review. Direct accessory restoration bypasses the image editor. Check `models.editor` and `execution.execution_log` in the report. Use the separate comparison for a fixed prompt because the live planner may choose different steps.
+
+### Paired editor ablation
+
+Use `--masked-ref --qwen` for a new comparison with all editors. Masked trials write `ablation.png` and `ablation.csv` alongside the original `comparison.png` and `metrics.json`. Gradio displays the ablation sheet when masked mode is enabled. The top row shows the original person, selected try-on, masked input and Qwen output. If Qwen was omitted, the local blending mask appears in its place when available.
+
+| ID | Output | What to compare |
+| --- | --- | --- |
+| K0 | Klein without a reference | Effect of editing the selected try-on using the prompt alone |
+| K1 | Klein with the original photo | K1 vs K0 measures the effect of adding the full photo |
+| K2 | Klein with the masked reference, before blending | K2 vs K1 isolates the change in reference content |
+| K3 | The K2 generation blended into the selected try-on | K3 vs K2 isolates the local blend |
+| Q | Qwen Image Edit without a reference | Separate editor baseline, with its own step count |
+
+To export existing trials, use the UI environment and Pillow. This command skips model setup, downloads, inference and API calls.
+
+```bash
+bash scripts/klein.sh --export-ablation /path/to/outputs
+# Or export only one trial
+bash scripts/klein.sh --export-ablation /path/to/outputs/klein_ID
+```
+
+The directory command also writes `outputs/klein_ablation.csv`. Re-exporting refreshes only the generated ablation files. Keep reviewer annotations in a separate file keyed by `trial` and `variant`. Keep the corresponding `tryon_ID` directory beside each trial so that the original and selected images remain available.
+
+Pair results within each trial. The CSV records the session, seed, prompt hash, model configuration and availability of every variant. The original prompt stays in `metrics.json`. Report skipped, failed and missing outputs separately. K2 and K3 share one `inference_id`. K2 records inference time and peak allocation. K3 records the end-to-end time including that inference and the blend. Avoid adding the two times together.
+
+For evaluation, score gesture recovery and accessory recovery separately from preservation of the new garment, logo, face and background. Review cases with clipped fingers or extra hands explicitly. K3 copies pixels outside the edit mask by construction, so assess hand quality separately from outside-mask preservation.
 
 ## Experiments with shared candidates
 
