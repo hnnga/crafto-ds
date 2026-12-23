@@ -40,7 +40,7 @@ class Calls(TestCase):
     @patch("google.genai.Client")
     @patch("agents.utils.load_key", return_value="test")
     def test_fast_vlm_only_changes_api_copy_and_handles_unsupported_thinking(self, load, client):
-        api = Gemini("gemini-3.5-flash", "test", fast_s2=True)
+        api = Gemini("gemini-3.8-flash", "test", fast_s2=True)
         send = client.return_value.__enter__.return_value.models.generate_content
         send.side_effect = [
             genai.errors.APIError(400, {"message": "Thinking level unsupported"}),
@@ -55,6 +55,7 @@ class Calls(TestCase):
             api.ask("vlm", "inspect", {}, [path] * 3)
             self.assertEqual(path.read_bytes(), original)
             first = send.call_args_list[0].kwargs
+            self.assertEqual(first["model"], "gemini-3.8-flash")
             self.assertEqual(first["config"].thinking_config.thinking_level, "LOW")
             self.assertEqual(len(first["contents"]), 4)
             image = first["contents"][0].inline_data
@@ -66,5 +67,5 @@ class Calls(TestCase):
             api.ask("vlm", "inspect", {}, [path])
             self.assertIsNone(send.call_args.kwargs["config"].thinking_config)
             self.assertEqual(api.calls, {"vlm": 3, "llm": 0})
-            Gemini("gemini-3.5-flash", "test").ask("vlm", "inspect", {}, [path])
+            Gemini("gemini-3.8-flash", "test").ask("vlm", "inspect", {}, [path])
             self.assertEqual(send.call_args.kwargs["contents"][0].inline_data.data, original)
