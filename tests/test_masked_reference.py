@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 from PIL import Image, ImageChops
 
-from agents.execution_agents import ExecutionAgent, ExecutionFailure
+from agents.execution_agents import ExecutionAgent, ExecutionFailure, _joint_edit
 from agents.masked_reference import MaskedEdit, MaskUnavailable
 from agents.signals import DEFAULT_THRESHOLDS
 from scripts.klein_ablation import main as export_ablation
@@ -118,6 +118,56 @@ class MaskedReferenceTests(unittest.TestCase):
             executor.run({"steps": [step]}, self.before, self.paths, 1)
         self.assertEqual(exc.exception.reason, "masked_reference_unavailable")
         run.assert_not_called()
+
+    def test_fast_joint_edit_only_for_compatible_nearby_targets(self):
+        hand = {"operator": "hand_edit", "prompt": "Restore left thumbs-up."}
+        watch = {
+            "operator": "image_edit",
+            "prompt": "Restore left watch.",
+            "accessory_targets": ["watch"],
+        }
+        steps = [hand, watch]
+        self.assertIsNone(_joint_edit(steps, {"watch"}, self.vision))
+        for other in (
+            {**watch, "prompt": "Restore right watch."},
+            {**watch, "accessory_targets": ["necklace"]},
+            {"operator": "accessory_restore", "labels": ["watch"]},
+            {"operator": "image_edit", "prompt": "Change the background."},
+        ):
+            self.assertIsNone(_joint_edit([hand, other], (), self.vision))
+        self.vision.hand_mask.return_value = self.hand.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        self.assertIsNone(_joint_edit(steps, (), self.vision))
+        self.vision.hand_mask.return_value = self.hand
+
+        def run_worker(kind, job, **kwargs):
+            Image.new("RGB", (100, 120), "green").save(job["output_path"])
+            return {
+                "output_image": job["output_path"],
+                "worker_reused": True,
+                "model_load_seconds": 0,
+                "inference_seconds": 0.4,
+            }
+
+        executor = ExecutionAgent("cpu", self.vision, "klein_masked_ref")
+        with (
+            patch("agents.execution_agents.call", side_effect=run_worker) as worker,
+            patch("agents.execution_agents.shutil.which", return_value=None),
+        ):
+            result = executor.run({"steps": steps}, self.before, self.paths, 1, fast_s2=True)
+            self.assertEqual(worker.call_count, 1)
+            self.assertTrue(worker.call_args.kwargs["keep_klein"])
+            self.assertTrue(worker.call_args.args[1]["measure"])
+            (entry,) = result["execution_log"]
+            self.assertEqual(entry["combined_operators"], ["hand_edit", "image_edit"])
+            self.assertIn(hand["prompt"], entry["prompt"])
+            self.assertIn(watch["prompt"], entry["prompt"])
+            self.assertEqual(entry["masking"]["accessories"], ["watch"])
+            self.assertEqual(entry["timing"]["inference_seconds"], 0.4)
+            self.assertGreater(entry["timing"]["blend_seconds"], 0)
+            worker.reset_mock()
+            executor.run({"steps": steps}, self.before, self.paths, 2, fast_s2=False)
+            self.assertEqual(worker.call_count, 2)
+            self.assertFalse(worker.call_args.kwargs["keep_klein"])
 
     def test_all_variants_share_input_and_only_masked_uses_neutral_reference(self):
         jobs = []

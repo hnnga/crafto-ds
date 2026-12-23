@@ -101,7 +101,7 @@ bash scripts/run.sh
 - `setup.sh gpu` installs the `deco`, `oot`, and `edit` environments. DeCo-VTON uses Torch `cu128` by default. Set `DECO_TORCH_BACKEND=cu126` or `cu129` as appropriate for your driver. Each worker has its own library versions. All GPU workers share the NVIDIA driver and VRAM.
 - To compare against CatVTON, run `bash scripts/setup.sh cat`, point `CATVTON_REPO_ROOT` to the source directory, and run `bash scripts/run.sh scripts/check_gpu.py cat`. Use a compatible source tree containing `model/pipeline.py`, `model/cloth_masker.py`, and `utils.py`. The old notebook's Zheng-Chong/CatVTON GitHub URL returned 404 when checked. Use a trusted archive from your team. The worker downloads `zhengchong/CatVTON` and the `booksforcharlie/stable-diffusion-inpainting` base model from Hugging Face.
 - Point `OOT_REPO_ROOT` to the **run** directory in [OOTDiffusion](https://github.com/levihsu/OOTDiffusion/tree/13ef0faba266cdde9febc8ad39be2395bbb89d9c). Download `levihsu/OOTDiffusion` into the OOT project root and `openai/clip-vit-large-patch14` into `checkpoints/clip-vit-large-patch14`. The notebook includes a download cell. Use HD for tops and DC for the other garment types. The previous ONNX Runtime 1.16.2 failed to load on the Linux test machine. Version 1.22.1 passed the import check.
-- `HAND_EDIT_MODEL` defaults to `ovedrive/qwen-image-edit-4bit`. Workers stay loaded by default. Set `CRAFTO_LOW_VRAM=1` to enable VAE tiling in DeCo-VTON and release GPU workers after each task. This saves memory at the cost of reloading the models. `CRAFTO_WORKER_TIMEOUT` defaults to 900 seconds, including weight downloads. Use `CRAFTO_DEVICE` for DeCo-VTON, CatVTON, and Qwen, and `OOT_DEVICE_ID` for OOT. YOLOE runs on CPU by default.
+- `HAND_EDIT_MODEL` defaults to `ovedrive/qwen-image-edit-4bit`. Workers stay loaded by default. Set `CRAFTO_LOW_VRAM=1` to enable VAE tiling in DeCo-VTON and release GPU workers after each task, with a short reuse window for Fast S2 Klein edits. `CRAFTO_WORKER_TIMEOUT` defaults to 900 seconds, including weight downloads. Use `CRAFTO_DEVICE` for DeCo-VTON, CatVTON, and Qwen, and `OOT_DEVICE_ID` for OOT. YOLOE runs on CPU by default.
 - `scripts/check_gpu.py` accepts worker names such as `oot edit`. It checks imports and CUDA availability. Verify the weights and image generation separately. Check disk space, VRAM, access permissions, and model licenses before running.
 - Set `GEMINI_API_KEY` through a secret manager or point `GEMINI_KEY_FILE` to a JSON file outside the repository with an `api_key` field. Set `GEMINI_MODEL` and `LLM_MODEL` according to your account access. The app reads the key when S2 makes a request. A missing key, API error, or unrecoverable plan keeps the previous image and flags the result for review.
 
@@ -154,6 +154,19 @@ The budget K limits S2 rounds, including failed attempts. Each round can include
 
 - **Always use S2** forces the first S2 round when `K > 0`. S1 checks the result of any edits. This baseline uses the current architecture and does not reproduce the old LLM manager.
 - **S1 only** or `K = 0` skips API calls. If issues remain when the budget runs out, the report sets `needs_review=true`.
+
+### Fast S2 and latency
+
+Gradio enables **Fast S2** by default. Clear the checkbox to repeat the original workflow. Python callers can opt in with `run_workflow(..., fast_s2=True)`. The comparison tools and offline collection keep their original settings. Replay checks `refinement.fast_s2` to avoid mixing the two configurations.
+
+- Only the images sent to the VLM are limited to 1024 pixels on the long side and compressed. The local input and output files keep their full resolution. Gemini 3 Flash models use LOW thinking when supported. The report records image payload size and thinking level in `iterations[].vlm_request`.
+- A VLM confirmation skips the planner when no correction, distortion, approved restoration or unmet request remains. The S1 gate, post-edit checks, occlusion veto and round budget still apply.
+- Masked Klein can execute a validated hand repair and an adjacent watch, ring or bracelet correction in one pass. This requires compatible prompts and reliable overlapping or nearby masks. The original plan is retained. The execution log records `combined_operators` and the actual prompt. Direct mask restoration remains separate.
+- With `CRAFTO_LOW_VRAM=1`, Fast S2 keeps Klein available for 120 seconds after each successful edit. The worker is released earlier for VTON, Qwen, a standard Klein comparison or GPU-based detection in the same app. CPU pose and accessory checks can run during this interval.
+
+Compare the same saved candidates with Fast S2 off and on. Check hand and accessory recovery, face and garment preservation, and any review flags. The smaller VLM inputs and combined prompt can change the outcome. Separate cold and warm runs when comparing latency.
+
+The timeline summarizes model loading, inference and masking. See `refinement.iterations[].execution.execution_log[].timing` in `report.json` for each step. `worker_seconds` includes process communication, loading and the edit. `model_load_seconds` includes imports and model initialization and is zero on reuse. `edit_seconds` includes image I/O and `inference_seconds`. `reference_seconds` and `blend_seconds` measure local preparation and compositing. Use `total_seconds` for the whole step to avoid counting overlapping times twice.
 
 ## Try FLUX.2 Klein on a saved candidate
 

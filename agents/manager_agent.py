@@ -23,13 +23,32 @@ REASONS = {
 }
 
 
+def _edit_summary(execution):
+    edits = [e for e in execution["execution_log"] if "editor" in e]
+    if not edits:
+        return ""
+    details = ["1 combined edit"] if edits[0].get("combined_operators") else []
+    timings = [e["timing"] for e in edits]
+    if all("model_load_seconds" in t for t in timings):
+        load = sum(t["model_load_seconds"] for t in timings)
+        details.append(
+            "worker reused" if all(t["worker_reused"] for t in timings) else f"load {load:.2f}s"
+        )
+    if all("inference_seconds" in t for t in timings):
+        details.append(f"inference {sum(t['inference_seconds'] for t in timings):.2f}s")
+    if any("blend_seconds" in t for t in timings):
+        masking = sum(t.get("reference_seconds", 0) + t.get("blend_seconds", 0) for t in timings)
+        details.append(f"mask + blend {masking:.2f}s")
+    return "".join(" · " + detail for detail in details)
+
+
 class ManagerAgent(BaseAgent):
     def __init__(self, vision, planner, executor):
         self.vision = vision
         self.planner = planner
         self.executor = executor
 
-    def run(self, paths, selection, mode="adaptive", budget=1, intent=""):
+    def run(self, paths, selection, mode="adaptive", budget=1, intent="", *, fast_s2=False):
         if mode not in MODES or not isinstance(budget, int) or budget < 0:
             raise ValueError("Invalid mode or S2 budget.")
         intent = intent.strip()
@@ -98,6 +117,9 @@ class ManagerAgent(BaseAgent):
             )
             if hand["missing_landmarks"]:
                 summary += " · missing landmarks for a visible hand"
+            if "pose" in flags:
+                score = signals["s_pose"]
+                summary += " · s_pose = " + ("N/A" if score is None else f"{score:.5f}")
             if targets:
                 summary += " · restored " + ", ".join(targets)
             if rounds == 0:
@@ -122,8 +144,25 @@ class ManagerAgent(BaseAgent):
             try:
                 critique = self.planner.critique(paths, current, signals, intent)
                 row["critique"] = critique
+                if getattr(api, "last_vlm", None):
+                    row["vlm_request"] = api.last_vlm.copy()
                 protected.update(critique["occluded"])
                 log("S2", "VLM · " + str(critique.get("analysis", "")), t)
+                if (
+                    fast_s2
+                    and not critique["needs_edit"]
+                    and not critique["distorted"]
+                    and not critique["restore"]
+                    and (not intent or critique["intent_satisfied"])
+                ):
+                    # Validation would reject any edit here. This image has already
+                    # received its VLM review, including any post-edit verification.
+                    row["plan"] = {"steps": [], "skipped": "vlm_confirmed"}
+                    status = "confirmed"
+                    log(
+                        "S2", "Confirmed · no changes needed · planner skipped", time.perf_counter()
+                    )
+                    break
                 stage, t = "Planner", time.perf_counter()
                 # Preserve the current critique in the report and carry previous
                 # occlusions into planning, just as S1 does for automatic pastes.
@@ -152,14 +191,16 @@ class ManagerAgent(BaseAgent):
                     )
                     break
                 stage, t = "Execution", time.perf_counter()
-                execution = self.executor.run(plan, current, paths, rounds, protected=protected)
+                execution = self.executor.run(
+                    plan, current, paths, rounds, protected=protected, fast_s2=fast_s2
+                )
                 row["execution"] = execution
                 current = execution["current_image"]
                 verify_restored = plan["steps"][0]["labels"] if plan.get("recovery") else []
                 applied = ", ".join(s["operator"] for s in plan["steps"])
                 if any(s["operator"] != "accessory_restore" for s in plan["steps"]):
                     applied += f" · {self.executor.editor}"
-                log("S2", "Applied · " + applied, t)
+                log("S2", "Applied · " + applied + _edit_summary(execution), t)
                 # A planned edit is not proof of intent satisfaction. Re-check on the new image.
             except Exception as exc:  # noqa: BLE001 - isolate provider errors from the demo
                 review = True
@@ -185,6 +226,7 @@ class ManagerAgent(BaseAgent):
         shutil.copyfile(current, paths.final)
         return {
             "mode": mode,
+            "fast_s2": fast_s2,
             "budget": budget,
             "intent": intent,
             "thresholds": asdict(thresholds),

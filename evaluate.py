@@ -66,6 +66,7 @@ def load_pairs(rows):
         config = (
             item.get("split"),
             r["thresholds"],
+            r.get("fast_s2", False),
             report["models"],
             report["tryon"]["reused"],
             inputs.get("primary_model", "catvton"),

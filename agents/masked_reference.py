@@ -18,6 +18,33 @@ def _expand(mask, radius):
     return mask.filter(ImageFilter.GaussianBlur(radius)).point(lambda x: 255 if x >= 12 else 0)
 
 
+def near_hands(vision, targets):
+    """Require a reliable, nearby mask for every accessory in a combined edit."""
+    original = vision.paths.person
+    hands = vision.hand_mask(original)
+    if not 0 < _fraction(hands) <= 0.35:
+        return False
+    nearby = _expand(hands, min(hands.size) * 0.025)
+    combined = hands
+    found = set()
+    for item in vision.detect(original):
+        if item["label"] not in targets or item["confidence"] < vision.thresholds.high:
+            continue
+        if not item["mask"]:
+            return False
+        with Image.open(item["mask"]) as image:
+            mask = image.convert("L")
+        if (
+            mask.size != hands.size
+            or not 0 < _fraction(mask) <= 0.08
+            or not ImageChops.darker(mask, nearby).getbbox()
+        ):
+            return False
+        combined = ImageChops.lighter(combined, mask)
+        found.add(item["label"])
+    return found == targets and _fraction(combined) <= 0.35
+
+
 class MaskedEdit:
     """Keep source appearance, editable pixels and the raw generation separate."""
 

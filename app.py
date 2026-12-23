@@ -121,6 +121,7 @@ def run_workflow(
     catvton_steps=None,
     catvton_cfg=None,
     editor="qwen",
+    fast_s2=False,
 ):
     """Run live generation or re-score a frozen (primary, OOTDiffusion) pair."""
     start = time.perf_counter()
@@ -174,9 +175,9 @@ def run_workflow(
     artifacts[primary_model] = artifacts.pop("primary")
     if "decovton_meta" in tryon:
         artifacts["deco_mask"] = tryon["decovton_meta"]["mask"]
-    api = api or Gemini(DEFAULT_GEMINI_MODEL, DEFAULT_LLM_MODEL)
+    api = api or Gemini(DEFAULT_GEMINI_MODEL, DEFAULT_LLM_MODEL, fast_s2=fast_s2)
     manager = ManagerAgent(vision, PlanningAgent(api), ExecutionAgent(device, vision, editor))
-    refinement = manager.run(paths, tryon["selection"], mode, budget, intent)
+    refinement = manager.run(paths, tryon["selection"], mode, budget, intent, fast_s2=fast_s2)
     report = {
         "inputs": generation,
         "models": {
@@ -261,6 +262,7 @@ def run_integrated_workflow(
     deco_resolution=1024,
     deco_mask=None,
     editor="qwen",
+    fast_s2=True,
 ):
     import gradio as gr
 
@@ -304,6 +306,7 @@ def run_integrated_workflow(
             deco_resolution=deco_resolution,
             deco_mask=deco_mask,
             editor=editor,
+            fast_s2=fast_s2,
         )
     except (ValueError, RuntimeError, TimeoutError) as exc:
         raise gr.Error(str(exc)) from exc
@@ -410,6 +413,14 @@ def build_ui():
                     placeholder="Keep the watch and leave the left hand unchanged.",
                 )
                 budget = gr.Slider(0, 5, 2, step=1, label="S2 budget (K) · Maximum rounds")
+                fast_s2 = gr.Checkbox(
+                    label="Fast S2",
+                    value=True,
+                    info=(
+                        "Use smaller VLM inputs, skip unnecessary planning and reuse Klein. "
+                        "Masked Klein can repair a hand and nearby accessories in one edit."
+                    ),
+                )
                 with gr.Accordion("Use existing candidates (skip GPU generation)", open=False):
                     primary_in = gr.Image(
                         type="filepath", label="Existing DeCo-VTON image", format="png"
@@ -550,6 +561,7 @@ def build_ui():
                 resolution,
                 mask,
                 editor,
+                fast_s2,
             ],
             outputs=[primary, oot, fast, final, scores, trace, report, cache],
             concurrency_limit=1,

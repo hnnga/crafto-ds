@@ -6,12 +6,13 @@ import os
 import select
 import subprocess
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Timer
 
 _SCRIPT = Path(__file__).with_name("model_worker.py").resolve()
 ENVS = Path(os.environ.get("CRAFTO_ENVS", _SCRIPT.parents[1] / ".venvs")).resolve()
 _lock = Lock()
 _pool = {}
+_klein_idle = None
 _ENV = {
     "pose": "POSE",
     "yolo": "YOLO",
@@ -33,7 +34,31 @@ def interpreter(kind):
     return str(colab if not local.is_file() and colab.is_file() else local)
 
 
+def _cancel_idle():
+    global _klein_idle
+    if _klein_idle is not None:
+        _klein_idle.cancel()
+        _klein_idle = None
+
+
+def _release_klein_later():
+    """Only called under _lock. A stale timer cannot evict a newer worker."""
+    global _klein_idle
+
+    def expire():
+        with _lock:
+            if _klein_idle is timer:
+                _stop("klein")
+
+    timer = Timer(120, expire)
+    timer.daemon = True
+    _klein_idle = timer
+    timer.start()
+
+
 def _stop(kind):
+    if kind == "klein":
+        _cancel_idle()
     if kind in _pool:
         _, proc = _pool.pop(kind)
         proc.terminate()
@@ -53,10 +78,17 @@ def close_workers():
             _stop(kind)
 
 
-def call(kind, job, **settings):
+def call(kind, job, *, keep_klein=False, **settings):
     python = interpreter(kind)
     timeout = float(os.getenv("CRAFTO_WORKER_TIMEOUT", "900"))
     with _lock:
+        low_vram = os.getenv("CRAFTO_LOW_VRAM") == "1"
+        if _klein_idle is not None:
+            if kind == "klein" and keep_klein:
+                _cancel_idle()
+            elif kind not in ("pose", "yolo") or settings.get("device", "cpu") != "cpu":
+                # Yield VRAM before VTON, another editor or a non-fast comparison.
+                _stop("klein")
         if kind in ("deco", "cat"):
             _stop("cat" if kind == "deco" else "deco")
         if kind in ("edit", "klein"):
@@ -107,8 +139,8 @@ def call(kind, job, **settings):
             _stop(kind)
             raise
         finally:
-            if (
-                kind in ("deco", "cat", "oot", "edit", "klein")
-                and os.getenv("CRAFTO_LOW_VRAM") == "1"
-            ):
-                _stop(kind)
+            if low_vram and kind in ("deco", "cat", "oot", "edit", "klein"):
+                if kind == "klein" and keep_klein and kind in _pool:
+                    _release_klein_later()
+                else:
+                    _stop(kind)

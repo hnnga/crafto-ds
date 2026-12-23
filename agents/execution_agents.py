@@ -1,10 +1,11 @@
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 
 from .base import BaseAgent
-from .masked_reference import MaskedEdit, MaskUnavailable
+from .masked_reference import MaskedEdit, MaskUnavailable, near_hands
 from .planning_agent import _accessory_classes
 from .workers import call, interpreter
 
@@ -71,7 +72,17 @@ class _MissingReference(ValueError):
 
 
 def edit_image(
-    path, output, prompt, device, steps=None, seed=0, *, editor="qwen", reference_path=None
+    path,
+    output,
+    prompt,
+    device,
+    steps=None,
+    seed=0,
+    *,
+    editor="qwen",
+    reference_path=None,
+    metrics=None,
+    fast_s2=False,
 ):
     kind = EDIT_WORKERS[editor]
     job = {
@@ -97,7 +108,50 @@ def edit_image(
         and not (Path(model) / "model_index.json").is_file()
     ):
         raise _MissingCheckpoint(f"Missing local {EDITORS[editor]} model_index.json.")
-    return call(kind, job, device=device, model=model)["output_image"]
+    if metrics is not None:
+        job["measure"] = True
+    start = time.perf_counter()
+    result = call(kind, job, keep_klein=fast_s2 and kind == "klein", device=device, model=model)
+    if metrics is not None:
+        metrics["worker_seconds"] = time.perf_counter() - start
+        for key in (
+            "worker_reused",
+            "model_load_seconds",
+            "edit_seconds",
+            "inference_seconds",
+            "peak_allocated_mib",
+        ):
+            if key in result:
+                metrics[key] = result[key]
+    return result["output_image"]
+
+
+def _targets(step):
+    return set(step.get("accessory_targets", _accessory_classes(step["prompt"])))
+
+
+def _joint_edit(steps, protected, vision):
+    """Combine only a validated hand repair and a nearby wrist/finger accessory."""
+    if len(steps) != 2 or {s["operator"] for s in steps} != {"hand_edit", "image_edit"}:
+        return None
+    image_step = next(s for s in steps if s["operator"] == "image_edit")
+    targets = _targets(steps[0]) | _targets(steps[1])
+    if (
+        not _targets(image_step)
+        or targets.intersection(protected)
+        or not targets <= {"ring", "watch", "bracelet"}
+    ):
+        return None
+    suffix = " Preserve all areas outside the requested edit."
+    prompt = " ".join(s["prompt"].removesuffix(suffix) for s in steps)
+    sides = set(re.findall(r"\b(left|right)\b", prompt.lower()))
+    if len(sides) > 1 or not near_hands(vision, targets):
+        return None
+    return {
+        "operator": "hand_edit",
+        "prompt": prompt + suffix,
+        "accessory_targets": sorted(targets),
+    }
 
 
 class ExecutionAgent(BaseAgent):
@@ -106,11 +160,22 @@ class ExecutionAgent(BaseAgent):
         self.vision = vision
         self.editor = editor
 
-    def run(self, plan, current_image, paths, iteration, *, protected=()):
+    def run(self, plan, current_image, paths, iteration, *, protected=(), fast_s2=False):
         log = []
-        for i, step in enumerate(plan["steps"]):
+        steps = plan["steps"]
+        start = time.perf_counter()
+        combined = None
+        if fast_s2 and self.editor == "klein_masked_ref":
+            try:
+                combined = _joint_edit(steps, protected, self.vision)
+            except Exception as exc:
+                raise ExecutionFailure("hand_edit", exc, self.editor) from exc
+        for i, step in enumerate([combined] if combined else steps):
             out = Path(paths.session_dir) / f"s2_{iteration}_{i}.png"
             entry = {"step": step}
+            if combined:
+                entry["combined_operators"] = [s["operator"] for s in steps]
+            metrics = {}
             try:
                 if step["operator"] == "accessory_restore":
                     current_image = self.vision.restore(current_image, step["labels"], out)
@@ -119,7 +184,7 @@ class ExecutionAgent(BaseAgent):
                     options = {}
                     masked = None
                     if self.editor == "klein_masked_ref":
-                        targets = set(step.get("accessory_targets", _accessory_classes(prompt)))
+                        targets = _targets(step)
                         hands = step["operator"] == "hand_edit" or re.search(
                             r"\b(hands?|fingers?|thumbs?|wrists?|forearms?|arms?|gestures?)\b",
                             prompt,
@@ -144,6 +209,7 @@ class ExecutionAgent(BaseAgent):
                             "and waistband of image 1 unchanged. " + prompt
                         )
                         entry.update(reference=masked.reference.name, prompt=prompt)
+                        metrics["reference_seconds"] = time.perf_counter() - start
                     elif self.editor == "klein_ref":
                         options["reference_path"] = paths.person
                         prompt = (
@@ -158,13 +224,19 @@ class ExecutionAgent(BaseAgent):
                         prompt,
                         self.device,
                         editor=self.editor,
+                        metrics=metrics,
+                        fast_s2=fast_s2,
                         **options,
                     )
+                    blend_start = time.perf_counter()
                     current_image = masked.finish() if masked else result
                     if masked:
+                        metrics["blend_seconds"] = time.perf_counter() - blend_start
                         entry["masking"] = masked.details
                     entry.update(editor=self.editor, steps=EDIT_STEPS[self.editor])
             except Exception as exc:
                 raise ExecutionFailure(step["operator"], exc, self.editor) from exc
-            log.append({**entry, "output": current_image})
+            metrics["total_seconds"] = time.perf_counter() - start
+            log.append({**entry, "output": current_image, "timing": metrics})
+            start = time.perf_counter()
         return {"current_image": current_image, "execution_log": log}

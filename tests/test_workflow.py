@@ -80,7 +80,7 @@ class Workflow(unittest.TestCase):
             return []
         return [{"label": "watch", "mask": self.mask, "confidence": 0.95, "bbox": [10, 10, 20, 20]}]
 
-    def edit(self, path, out, prompt, device, *, editor="qwen"):
+    def edit(self, path, out, prompt, device, *, editor="qwen", **kwargs):
         Image.new("RGB", (50, 50), "blue").save(out)
         return str(out)
 
@@ -454,6 +454,23 @@ class Workflow(unittest.TestCase):
         self.api = Responses(assessment(satisfied=False), {"steps": []})
         self.assertEqual(self.workflow(intent="test")["status"], "unresolved")
 
+    def test_fast_s2_keeps_visual_verification_but_skips_redundant_planning(self):
+        self.api = Responses(
+            assessment(True, False, distorted=True),
+            {"steps": [{"operator": "hand_edit", "prompt": "Repair the hand."}]},
+            assessment(),
+        )
+        result = self.workflow(intent="Repair the hand", budget=2, fast_s2=True)
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(result["api_calls"], {"vlm": 2, "llm": 1})
+        self.assertEqual(result["iterations"][1]["plan"]["skipped"], "vlm_confirmed")
+        self.assertEqual(
+            self.api.inputs[-1][2][-1], result["iterations"][0]["execution"]["current_image"]
+        )
+        self.api = Responses(assessment(satisfied=False), {"steps": []})
+        self.assertEqual(self.workflow(intent="add a bag", fast_s2=True)["status"], "unresolved")
+        self.assertEqual(self.api.calls, {"vlm": 1, "llm": 1})
+
     def test_reject_incomplete_pair(self):
         with self.assertRaises(ValueError):
             run_workflow(self.source, self.source, candidates=(self.candidate, None))
@@ -738,6 +755,14 @@ class Workflow(unittest.TestCase):
         item = {"id": "a", "report": report, "split": "validation", "needs_fix": False}
         rows = replay(load_pairs([item]), [{"pose": 0.95}])
         self.assertEqual(rows[1]["api_per_image"], 2)
+        self.api = Responses(assessment())
+        fast = self.workflow(mode="always", fast_s2=True)
+        fast_item = dict(
+            item, id="fast", report=str(Path(fast["final_image"]).with_name("report.json"))
+        )
+        self.assertEqual(replay(load_pairs([fast_item]), [{"pose": 0.95}])[1]["api_per_image"], 1)
+        with self.assertRaises(ValueError):
+            load_pairs([item, fast_item])
         with self.assertRaises(ValueError):
             load_pairs([item, dict(item, id="b", split="test")])
         with self.assertRaises(ValueError):

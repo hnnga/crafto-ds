@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -456,6 +457,7 @@ def klein_worker(model, device):
             # Additional images condition the same edit, not a batch of edits.
             with Image.open(reference_path) as ref:
                 image = [image, ref.convert("RGB")]
+        start = time.perf_counter()
         with torch.inference_mode():
             result = pipeline(
                 image=image,
@@ -464,8 +466,9 @@ def klein_worker(model, device):
                 guidance_scale=1.0,
                 generator=torch.Generator(device="cpu").manual_seed(seed),
             )
+        inference_seconds = time.perf_counter() - start
         result.images[0].save(output_path)
-        return {"output_image": output_path}
+        return {"output_image": output_path, "inference_seconds": inference_seconds}
 
     return _infer
 
@@ -482,6 +485,7 @@ def edit_worker(model, device):
     def _infer(input_path, output_path, prompt, steps, seed):
         image = Image.open(input_path).convert("RGB")
         generator = torch.manual_seed(seed)
+        start = time.perf_counter()
         with torch.inference_mode():
             output = pipeline(
                 image=image,
@@ -491,16 +495,15 @@ def edit_worker(model, device):
                 negative_prompt="",
                 num_inference_steps=steps,
             )
+        inference_seconds = time.perf_counter() - start
         output.images[0].save(output_path)
-        return {"output_image": output_path}
+        return {"output_image": output_path, "inference_seconds": inference_seconds}
 
     return _infer
 
 
 def _measure_edit(infer, job, device):
     """Time one edit separately from process startup and loading the model."""
-    import time
-
     import torch
 
     if device == "cuda":
@@ -533,12 +536,22 @@ if __name__ == "__main__":
     infer = None
     for line in sys.stdin:
         try:
+            reused = infer is not None
             if infer is None:
                 settings = json.loads(sys.argv[2])
+                start = time.perf_counter()
                 infer = factories[sys.argv[1]](**settings)
+                if sys.argv[1] in ("klein", "edit") and settings["device"] == "cuda":
+                    import torch
+
+                    torch.cuda.synchronize()
+                load_seconds = time.perf_counter() - start
             job = json.loads(line)
             if sys.argv[1] in ("klein", "edit") and job.pop("measure", False):
                 result = _measure_edit(infer, job, settings["device"])
+                result.update(
+                    worker_reused=reused, model_load_seconds=0.0 if reused else load_seconds
+                )
             else:
                 result = infer(**job)
             protocol.write(json.dumps({"result": result}, allow_nan=False) + "\n")

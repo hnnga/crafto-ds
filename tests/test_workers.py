@@ -89,3 +89,26 @@ for line in sys.stdin:
             workers.call("klein", {})
             self.assertNotIn("edit", workers._pool)
             self.assertNotIn("klein", workers._pool)
+
+    def test_fast_klein_reuse_expiry_and_eviction_before_gpu_jobs(self):
+        with patch.dict(
+            os.environ,
+            {
+                "KLEIN_ENV_PYTHON": sys.executable,
+                "DECOVTON_ENV_PYTHON": sys.executable,
+                "CRAFTO_LOW_VRAM": "1",
+            },
+        ):
+            first = workers.call("klein", {}, keep_klein=True)
+            old_timer = workers._klein_idle
+            workers.call("pose", {})
+            self.assertEqual(workers.call("klein", {}, keep_klein=True)["pid"], first["pid"])
+            old_timer.function()  # A callback already queued before reuse must be harmless.
+            self.assertIn("klein", workers._pool)
+            workers._klein_idle.function()
+            self.assertNotIn("klein", workers._pool)
+            for other in ("deco", "klein"):
+                active = workers.call("klein", {}, keep_klein=True)
+                self.assertNotEqual(workers.call(other, {})["pid"], active["pid"])
+                self.assertNotIn("klein", workers._pool)
+                self.assertIsNone(workers._klein_idle)
