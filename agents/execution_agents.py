@@ -5,6 +5,8 @@ import time
 from pathlib import Path
 
 from .base import BaseAgent
+from .log_labels import EDITORS as LOG_EDITORS
+from .log_labels import OPERATORS
 from .masked_reference import MaskedEdit, MaskUnavailable, near_hands
 from .planning_agent import _accessory_classes
 from .workers import call, interpreter
@@ -30,37 +32,37 @@ class ExecutionFailure(RuntimeError):
 
     def __init__(self, operator, cause, editor="qwen"):
         self.operator = operator
-        label = EDITORS[editor]
+        label = LOG_EDITORS[editor]
         kind = EDIT_WORKERS[editor]
         env = "KLEIN" if kind == "klein" else "HAND"
         if operator == "accessory_restore":
             self.reason = "mask_restore_failed"
-            hint = "Check the accessory mask and whether the accessory is still missing."
+            hint = "Hãy kiểm tra mặt nạ của phụ kiện và xem ảnh còn thiếu phụ kiện đó không."
         elif isinstance(cause, MaskUnavailable):
             self.reason = "masked_reference_unavailable"
             hint = str(cause)
         elif isinstance(cause, TimeoutError):
             self.reason = "edit_timeout"
-            hint = f"The {label} worker timed out. Check model loading and CRAFTO_WORKER_TIMEOUT."
+            hint = f"Quá thời gian chờ {label}. Hãy kiểm tra quá trình nạp mô hình và CRAFTO_WORKER_TIMEOUT."
         elif isinstance(cause.__cause__, FileNotFoundError):
             self.reason = "edit_python_missing"
-            hint = f"Install the {kind} environment or check {env}_ENV_PYTHON."
+            hint = f"Hãy cài môi trường {kind} hoặc kiểm tra {env}_ENV_PYTHON."
         elif isinstance(cause.__cause__, PermissionError):
             self.reason = "edit_python_denied"
             hint = (
-                "The edit interpreter could not start. Check execute permissions and mount options."
+                "Không thể chạy Python để sửa ảnh. Hãy kiểm tra quyền thực thi và cấu hình ổ đĩa."
             )
         elif isinstance(cause, _MissingReference):
             self.reason = "edit_reference_missing"
-            hint = "The original person photo is missing. Start a new run with the photo."
+            hint = "Thiếu ảnh gốc của người mẫu. Hãy tải ảnh lên và chạy lại."
         elif isinstance(cause, _MissingCheckpoint):
             self.reason = "edit_checkpoint_missing"
             variable = "KLEIN_MODEL_DIR" if kind == "klein" else "HAND_EDIT_MODEL"
-            hint = f"The local {label} model is missing model_index.json. Check {variable}."
+            hint = f"Thư mục {label} thiếu model_index.json. Hãy kiểm tra {variable}."
         else:
             self.reason = "edit_worker_failed"
-            hint = f"Check the {label} logs and run scripts/check_gpu.py {kind}."
-        super().__init__(f"{operator} · {hint}")
+            hint = f"Hãy kiểm tra nhật ký của {label} và chạy scripts/check_gpu.py {kind}."
+        super().__init__(f"{OPERATORS[operator]} · {hint}")
 
 
 class _MissingCheckpoint(RuntimeError):
@@ -192,7 +194,7 @@ class ExecutionAgent(BaseAgent):
                         )
                         if not hands and not targets:
                             raise MaskUnavailable(
-                                "Masked Klein supports hand and accessory edits only."
+                                "Chế độ dùng mặt nạ của Klein chỉ hỗ trợ sửa bàn tay và phụ kiện."
                             )
                         masked = MaskedEdit(
                             self.vision,

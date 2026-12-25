@@ -30,9 +30,11 @@ class Responses:
         self.calls = {"vlm": 0, "llm": 0}
         self.answers = iter(answers)
         self.inputs = []
+        self.instructions = []
         self.schemas = []
 
     def ask(self, role, prompt, data, images=(), *, response_json_schema=None):
+        self.instructions.append(prompt)
         self.inputs.append((role, data, images))
         self.schemas.append(response_json_schema)
         self.calls[role] += 1
@@ -106,6 +108,51 @@ class Workflow(unittest.TestCase):
         self.assertIsNone(r["iterations"][0]["signals"]["hand"]["max_q"])
         self.assertFalse(self.api.inputs)
 
+    def test_vietnamese_log_keeps_english_edit_prompts_and_machine_fields(self):
+        self.api = Responses(
+            assessment(True, distorted=True, analysis="Bàn tay trái bị biến dạng."),
+            {
+                "summary": "Sửa bàn tay trái.",
+                "steps": [{"operator": "hand_edit", "prompt": "Repair the left hand."}],
+            },
+        )
+        result = self.workflow(mode="always")
+        path = Path(result["final_image"]).with_name("report.json")
+        report = json.loads(path.read_text(encoding="utf-8"))
+        html = timeline(report)
+        for phrase in (
+            "Đạt yêu cầu",
+            "Dùng lại ảnh thử đồ đã tạo",
+            "Chuyển sang S2",
+            "Nhận xét của VLM · Bàn tay trái bị biến dạng.",
+            "Kế hoạch · Sửa bàn tay trái.",
+            "Đã thực hiện · sửa bàn tay",
+            "Tổng cộng 2 lượt gọi API",
+            "đạt tất cả tiêu chí",
+        ):
+            self.assertIn(phrase, html)
+        self.assertEqual([role for role, *_ in self.api.inputs], ["vlm", "llm"])
+        for instruction in self.api.instructions:
+            self.assertIn("Vietnamese", instruction)
+        self.assertIn("edit prompts in English", self.api.instructions[1])
+        step = result["iterations"][0]["plan"]["steps"][0]
+        self.assertEqual(step["operator"], "hand_edit")
+        self.assertTrue(step["prompt"].startswith("Repair the left hand."))
+        self.assertNotIn("Repair the left hand", html)
+        self.assertEqual(result["status"], "accepted")
+
+    def test_vietnamese_review_log_preserves_error_codes_and_hides_exception_body(self):
+        self.api = Responses(RuntimeError("private details"))
+        result = self.workflow(mode="always")
+        path = Path(result["final_image"]).with_name("report.json")
+        report = json.loads(path.read_text(encoding="utf-8"))
+        html = timeline(report)
+        self.assertIn("Cần người xem lại", html)
+        self.assertIn("Lỗi khi đánh giá ảnh", html)
+        self.assertIn("giữ lại ảnh trước đó", html)
+        self.assertNotIn("private details", json.dumps(report))
+        self.assertEqual(result["iterations"][0]["error"], {"stage": "VLM", "type": "RuntimeError"})
+
     def test_missing_hand_evidence_needs_visual_confirmation(self):
         self.visible_hand = True
         self.api = Responses(assessment(), {"steps": []})
@@ -157,7 +204,7 @@ class Workflow(unittest.TestCase):
         error = r["iterations"][0]["error"]
         self.assertEqual(error["reason"], "unconfirmed_hand_edit")
         self.assertEqual(error["step_index"], 0)
-        self.assertIn("did not confirm hand distortion", r["timeline"][-1]["message"])
+        self.assertIn("VLM chưa xác nhận bàn tay bị biến dạng", r["timeline"][-1]["message"])
 
     def test_s2_editors_dispatch_the_same_plan_with_their_own_settings(self):
         def worker(kind, job, **settings):
@@ -207,7 +254,11 @@ class Workflow(unittest.TestCase):
                     else:
                         self.assertNotIn("reference_path", job)
                         self.assertEqual(job["prompt"], entry["step"]["prompt"])
-                    self.assertIn(f"Applied · {op} · {editor}", result["timeline"][-2]["message"])
+                    action = "sửa bàn tay" if op == "hand_edit" else "chỉnh sửa ảnh"
+                    label = "Qwen Image Edit" if editor == "qwen" else "FLUX.2 Klein 4B"
+                    self.assertIn(
+                        f"Đã thực hiện · {action} · {label}", result["timeline"][-2]["message"]
+                    )
 
     def test_missing_klein_keeps_photo_without_qwen_fallback(self):
         self.api = Responses(
@@ -371,6 +422,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(fields["operator"]["enum"], ["accessory_restore"])
         self.assertEqual(fields["labels"]["items"]["enum"], ["watch"])
         self.assertEqual(first["plan"]["steps"], [watch])
+        self.assertIn("đồng hồ", first["plan"]["summary"])
         self.assertEqual(
             first["plan"]["recovery"], {"reason": "unconfirmed_hand_edit", "step_index": 1}
         )
@@ -464,6 +516,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result["status"], "confirmed")
         self.assertEqual(result["api_calls"], {"vlm": 2, "llm": 1})
         self.assertEqual(result["iterations"][1]["plan"]["skipped"], "vlm_confirmed")
+        self.assertIn("bỏ qua bước lập kế hoạch", result["timeline"][-1]["message"])
         self.assertEqual(
             self.api.inputs[-1][2][-1], result["iterations"][0]["execution"]["current_image"]
         )

@@ -77,7 +77,9 @@ class MaskedEdit:
 
         self.mask = ImageChops.subtract(included, self.blocked)
         if not 0 < _fraction(self.mask) <= 0.35:
-            raise MaskUnavailable("No reliable hand or accessory region in the original photo.")
+            raise MaskUnavailable(
+                "Không xác định được vùng bàn tay hoặc phụ kiện đủ tin cậy trong ảnh gốc."
+            )
         neutral = Image.new("RGB", source.size, (127, 127, 127))
         Image.composite(source, neutral, self.mask).save(self.reference)
         ref_mask = self.output.with_stem(self.output.stem + "_reference_mask")
@@ -110,7 +112,7 @@ class MaskedEdit:
         blocked = self.blocked.resize(size, Image.Resampling.NEAREST)
         alpha = ImageChops.subtract(alpha, _expand(blocked, edge))
         if not 0 < _fraction(alpha) <= 0.45:
-            raise MaskUnavailable("The final edit mask is empty or too large.")
+            raise MaskUnavailable("Mặt nạ chỉnh sửa cuối cùng trống hoặc quá lớn.")
         edit_mask = self.output.with_stem(self.output.stem + "_edit_mask")
         alpha.save(edit_mask)
         Image.composite(generated, before, alpha).save(self.output)

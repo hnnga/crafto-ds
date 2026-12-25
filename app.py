@@ -199,24 +199,26 @@ def run_workflow(
 
 
 def _score(value):
-    return "N/A" if value is None else f"{value:.5f}"
+    return "chưa có điểm" if value is None else f"{value:.5f}"
 
 
 def timeline(report):
     tr, result = report["tryon"], report["refinement"]
     sel = tr["selection"]
     calls = result["api_calls"]
-    status = "Needs human review" if result["needs_review"] else "Accepted"
+    status = "Cần người xem lại" if result["needs_review"] else "Đạt yêu cầu"
     title = (
-        f"<strong>{status}</strong> · {report['total_seconds']:.2f} s · "
+        f"<strong>{status}</strong> · {report['total_seconds']:.2f} giây · "
         f"S2 {result['s2_rounds']}/{result['budget']} · "
-        f"API {sum(calls.values())} (VLM {calls['vlm']}, LLM {calls['llm']})"
+        f"{sum(calls.values())} lượt gọi API (VLM {calls['vlm']}, LLM {calls['llm']})"
     )
-    first = "Reused candidates" if tr["reused"] else "Generated candidates"
+    first = "Dùng lại ảnh thử đồ đã tạo" if tr["reused"] else "Tạo ảnh thử đồ"
+    selected = sel["selected_model"]
+    model = "OOTDiffusion" if selected == "ootdiffusion" else PRIMARY_MODELS.get(selected, selected)
     rows = [
         {
             "system": "S1",
-            "message": f"{first} · Selected {sel['selected_model']} · "
+            "message": f"{first} · Chọn {model} · "
             f"s_pose = {_score(sel['s_pose'])} · Δ = {_score(sel['delta'])}",
             "seconds": tr["seconds"],
             "api": {},
@@ -229,8 +231,8 @@ def timeline(report):
         items.append(
             f'<li style="border-left:4px solid {color};padding:8px;margin:6px 0">'
             f'<b style="background:{color};color:white;padding:2px 6px">{system}</b> '
-            f"{escape(row['message'])} · {row['seconds']:.2f} s · "
-            f"Cumulative API calls {sum(row['api'].values())}</li>"
+            f"{escape(row['message'])} · {row['seconds']:.2f} giây · "
+            f"Tổng cộng {sum(row['api'].values())} lượt gọi API</li>"
         )
     return title + "<ol style='list-style:none'>" + "".join(items) + "</ol>"
 
@@ -473,9 +475,9 @@ def build_ui():
                 with gr.Row():
                     fast = gr.Image(label="After S1", height=340)
                     final = gr.Image(label="Final result", height=340)
-                gr.Markdown("### Timeline and API usage")
+                gr.Markdown("### Nhật ký S1/S2 và số lượt gọi API")
                 trace = gr.HTML()
-                with gr.Accordion("JSON report", open=False):
+                with gr.Accordion("Báo cáo JSON", open=False):
                     report = gr.Textbox(lines=16, interactive=False, show_label=False)
                 with gr.Accordion("Compare Klein 4B reference modes", open=False):
                     gr.Markdown(

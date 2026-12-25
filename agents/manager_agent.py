@@ -7,19 +7,20 @@ from pathlib import Path
 
 from .base import BaseAgent
 from .execution_agents import ExecutionFailure
+from .log_labels import EDITORS, OPERATORS, accessory_names
 from .planning_agent import PlanValidationError
 from .signals import reasons
 from .utils import MissingKey
 
 MODES = ("adaptive", "s1", "always")
 REASONS = {
-    "pose": "low pose similarity or missing landmarks",
-    "delta": "small score gap (Δ) or missing score",
-    "hand": "possible hand defect",
-    "accessory": "uncertain accessory detection",
-    "intent": "unverified edit request",
-    "recovery": "verify the mask applied after a rejected plan",
-    "always": "Always use S2 mode",
+    "pose": "tư thế ít tương đồng hoặc thiếu điểm mốc",
+    "delta": "chênh lệch điểm (Δ) nhỏ hoặc thiếu điểm",
+    "hand": "bàn tay có thể bị lỗi",
+    "accessory": "kết quả nhận diện phụ kiện chưa chắc chắn",
+    "intent": "chưa xác nhận yêu cầu chỉnh sửa",
+    "recovery": "cần kiểm tra lại phụ kiện đã ghép sau khi loại bỏ kế hoạch không hợp lệ",
+    "always": "đã bật chế độ luôn dùng S2",
 }
 
 
@@ -27,18 +28,20 @@ def _edit_summary(execution):
     edits = [e for e in execution["execution_log"] if "editor" in e]
     if not edits:
         return ""
-    details = ["1 combined edit"] if edits[0].get("combined_operators") else []
+    details = ["gộp hai thao tác trong một lần sửa"] if edits[0].get("combined_operators") else []
     timings = [e["timing"] for e in edits]
     if all("model_load_seconds" in t for t in timings):
         load = sum(t["model_load_seconds"] for t in timings)
         details.append(
-            "worker reused" if all(t["worker_reused"] for t in timings) else f"load {load:.2f}s"
+            "dùng lại mô hình đã nạp"
+            if all(t["worker_reused"] for t in timings)
+            else f"nạp mô hình {load:.2f} giây"
         )
     if all("inference_seconds" in t for t in timings):
-        details.append(f"inference {sum(t['inference_seconds'] for t in timings):.2f}s")
+        details.append(f"sinh ảnh {sum(t['inference_seconds'] for t in timings):.2f} giây")
     if any("blend_seconds" in t for t in timings):
         masking = sum(t.get("reference_seconds", 0) + t.get("blend_seconds", 0) for t in timings)
-        details.append(f"mask + blend {masking:.2f}s")
+        details.append(f"tạo mặt nạ và ghép ảnh {masking:.2f} giây")
     return "".join(" · " + detail for detail in details)
 
 
@@ -112,32 +115,33 @@ class ManagerAgent(BaseAgent):
             history.append(row)
             hand = signals["hand"]
             q = hand["max_q"]
-            summary = f"Check {rounds} · " + (
-                "insufficient hand data" if q is None else f"hand score q = {q:.3f}"
+            check = f"Kiểm tra lại sau vòng S2 thứ {rounds}" if rounds else "Kiểm tra ban đầu"
+            summary = f"{check} · " + (
+                "không đủ dữ liệu về bàn tay" if q is None else f"điểm lỗi bàn tay q = {q:.3f}"
             )
             if hand["missing_landmarks"]:
-                summary += " · missing landmarks for a visible hand"
+                summary += " · thiếu điểm mốc của bàn tay trong khung hình"
             if "pose" in flags:
                 score = signals["s_pose"]
-                summary += " · s_pose = " + ("N/A" if score is None else f"{score:.5f}")
+                summary += " · s_pose = " + ("chưa có điểm" if score is None else f"{score:.5f}")
             if targets:
-                summary += " · restored " + ", ".join(targets)
+                summary += " · đã khôi phục " + accessory_names(targets)
             if rounds == 0:
                 s1_image = current
                 s1_seconds = time.perf_counter() - start
             if not flags:
                 status = "accepted"
-                log("S1", summary + " · all checks passed", t)
+                log("S1", summary + " · đạt tất cả tiêu chí", t)
                 break
             why = ", ".join(REASONS[f] for f in flags)
             if mode == "s1" or rounds >= budget:
                 review = True
                 status = "s1_only" if mode == "s1" else "budget_exhausted"
-                stop = "S1 only" if mode == "s1" else "S2 budget exhausted"
-                log("S1", f"{summary} · {why} · {stop} · review required", t)
+                stop = "chỉ chạy S1" if mode == "s1" else "đã hết lượt S2"
+                log("S1", f"{summary} · {why} · {stop} · cần người xem lại", t)
                 break
 
-            log("S1", f"{summary} · Escalating to S2 · {why}", t)
+            log("S1", f"{summary} · Chuyển sang S2 · {why}", t)
             rounds += 1
             t = time.perf_counter()
             stage = "VLM"
@@ -147,7 +151,11 @@ class ManagerAgent(BaseAgent):
                 if getattr(api, "last_vlm", None):
                     row["vlm_request"] = api.last_vlm.copy()
                 protected.update(critique["occluded"])
-                log("S2", "VLM · " + str(critique.get("analysis", "")), t)
+                log(
+                    "S2",
+                    "Nhận xét của VLM · " + str(critique.get("analysis") or "Không có nhận xét."),
+                    t,
+                )
                 if (
                     fast_s2
                     and not critique["needs_edit"]
@@ -160,7 +168,9 @@ class ManagerAgent(BaseAgent):
                     row["plan"] = {"steps": [], "skipped": "vlm_confirmed"}
                     status = "confirmed"
                     log(
-                        "S2", "Confirmed · no changes needed · planner skipped", time.perf_counter()
+                        "S2",
+                        "Đã xác nhận · không cần sửa thêm · bỏ qua bước lập kế hoạch",
+                        time.perf_counter(),
                     )
                     break
                 stage, t = "Planner", time.perf_counter()
@@ -173,7 +183,7 @@ class ManagerAgent(BaseAgent):
                 }
                 plan = self.planner.run(signals, constraints, intent)
                 row["plan"] = plan
-                log("S2", "Planner · " + str(plan.get("summary", "")), t)
+                log("S2", "Kế hoạch · " + str(plan.get("summary") or "Không có tóm tắt."), t)
                 if not plan["steps"]:
                     # VLM has inspected this exact image. No edit means no new pixels to check.
                     review = (
@@ -184,9 +194,9 @@ class ManagerAgent(BaseAgent):
                     status = "unresolved" if review else "confirmed"
                     log(
                         "S2",
-                        "Unresolved · review required"
+                        "Chưa xử lý xong · cần người xem lại"
                         if review
-                        else "Confirmed · no changes needed",
+                        else "Đã xác nhận · không cần sửa thêm",
                         time.perf_counter(),
                     )
                     break
@@ -197,30 +207,37 @@ class ManagerAgent(BaseAgent):
                 row["execution"] = execution
                 current = execution["current_image"]
                 verify_restored = plan["steps"][0]["labels"] if plan.get("recovery") else []
-                applied = ", ".join(s["operator"] for s in plan["steps"])
+                applied = ", ".join(OPERATORS[s["operator"]] for s in plan["steps"])
                 if any(s["operator"] != "accessory_restore" for s in plan["steps"]):
-                    applied += f" · {self.executor.editor}"
-                log("S2", "Applied · " + applied + _edit_summary(execution), t)
+                    applied += f" · {EDITORS[self.executor.editor]}"
+                log("S2", "Đã thực hiện · " + applied + _edit_summary(execution), t)
                 # A planned edit is not proof of intent satisfaction. Re-check on the new image.
             except Exception as exc:  # noqa: BLE001 - isolate provider errors from the demo
                 review = True
                 status = "missing_key" if isinstance(exc, MissingKey) else "s2_error"
                 row["error"] = {"stage": stage, "type": type(exc).__name__}
                 # Never expose provider exception bodies or credentials in the UI/report.
-                msg = str(exc) if isinstance(exc, MissingKey) else f"{stage}: {type(exc).__name__}"
+                stage_name = {
+                    "VLM": "đánh giá ảnh",
+                    "Planner": "lập kế hoạch",
+                    "Execution": "chỉnh sửa ảnh",
+                }[stage]
+                msg = f"Lỗi khi {stage_name} · {type(exc).__name__}"
+                if isinstance(exc, MissingKey):
+                    msg = "Thiếu khóa API · Hãy đặt GEMINI_API_KEY hoặc GEMINI_KEY_FILE để dùng S2."
                 if isinstance(getattr(exc, "code", None), int):
                     row["error"]["code"] = exc.code
                     msg += f" (HTTP {exc.code})"
                 if isinstance(exc, ExecutionFailure):
                     row["error"].update(operator=exc.operator, reason=exc.reason)
-                    msg = f"Execution · {exc}"
+                    msg = f"Lỗi thực thi · {exc}"
                 elif isinstance(exc, PlanValidationError):
                     row["error"].update(exc.details)
-                    msg = f"Planner · {exc}"
+                    msg = f"Lỗi lập kế hoạch · {exc}"
                 elif stage == "Planner" and isinstance(exc, ValueError):
                     row["error"]["reason"] = "planner_request_failed"
-                    msg = "Planner · model request failed before plan validation"
-                log("S2", msg + " · kept the previous image · review required", t)
+                    msg = "Lỗi lập kế hoạch · không nhận được phản hồi hợp lệ từ mô hình"
+                log("S2", msg + " · giữ lại ảnh trước đó · cần người xem lại", t)
                 break
 
         shutil.copyfile(current, paths.final)

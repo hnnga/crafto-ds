@@ -2,6 +2,8 @@
 
 Compare **S1 only**, **Always use S2**, and **Adaptive** in Gradio using the same pair of try-on images. By default, CRAFTO-DS compares **DeCo-VTON** with **OOTDiffusion**. You can switch the primary model to CatVTON.
 
+The S1/S2 timeline, VLM observations and planner summaries use Vietnamese. Edit prompts, operator IDs, accessory labels and JSON keys remain in English. Language instructions are part of the existing Gemini requests.
+
 Each run shows the pose scores, the result after S1, the final image, the reasons for using S2, elapsed time, and VLM and LLM call counts. The app saves inputs, candidates, masks, intermediate edits, and `report.json` in a separate `outputs/tryon_*/` directory for each run.
 
 ## Run locally on CPU
